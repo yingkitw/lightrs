@@ -67,6 +67,29 @@ fn send_update(
     ))
 }
 
+/// ACP `usage_update` is context-window state. Emit the post-turn estimate
+/// when the model has a known window; unknown models omit it rather than
+/// inventing a size.
+async fn send_usage_update(
+    connection: &ConnectionTo<Client>,
+    session_id: &schema::SessionId,
+    agent: &Arc<Mutex<LightAgent>>,
+) {
+    let mut guard = agent.lock().await;
+    guard.refresh_context_estimate();
+    let Some(window) = crate::config::model_context_window(guard.client.model()) else {
+        return;
+    };
+    let _ = send_update(
+        connection,
+        session_id,
+        schema::SessionUpdate::UsageUpdate(schema::UsageUpdate::new(
+            u64::from(guard.estimated_context_tokens),
+            u64::from(window),
+        )),
+    );
+}
+
 pub async fn serve(cfg: AppConfig) -> Result<()> {
     let state = Arc::new(V2State::new(cfg));
 
@@ -283,6 +306,7 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                 |u: schema::SessionUpdate| -> agent_client_protocol::Result<()> {
                                     send_update(&task_conn, &session_id, u)
                                 };
+                            let usage_agent = Arc::clone(&agent);
                             let result = LightAgent::run_user_turn_shared(
                                 agent,
                                 prompt,
@@ -390,6 +414,7 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                     *s.cancel_tx.lock().await = None;
                                 }
                             }
+                            send_usage_update(&task_conn, &session_id, &usage_agent).await;
                             // Deltas (live or the post-hoc emit on the
                             // non-stream path) already delivered the reply —
                             // the tail only reports how the turn ended.

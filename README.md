@@ -41,6 +41,7 @@ lightrs doctor --check
 # One-shot prompt (no TUI); add --approve-shell for scripts with shell tools
 lightrs exec -p "summarize this repo in one paragraph"
 lightrs exec -p "run cargo test" --approve-shell --json
+lightrs exec -p "summarize src" --jsonl   # streaming turn/item JSONL events
 
 # Install skills/commands from a repo or local dir (~/.config/lightrs/skills, ~/.claude/commands)
 lightrs add https://github.com/user/agent-resources

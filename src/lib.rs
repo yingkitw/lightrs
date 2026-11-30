@@ -66,11 +66,12 @@ pub fn run() -> Result<()> {
         Command::Exec {
             prompt,
             json,
+            jsonl,
             approve_shell,
             output_schema,
         } => {
             let cfg = AppConfig::load(&cli.model, cli.auto_migrate)?;
-            exec::run_prompt_blocking(cfg, prompt, json, approve_shell, output_schema)
+            exec::run_prompt_blocking(cfg, prompt, json, jsonl, approve_shell, output_schema)
         }
     }
 }

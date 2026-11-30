@@ -4,7 +4,7 @@ use std::sync::Arc;
 use agent_client_protocol::v1::schema::{
     ContentBlock, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionId,
     SessionNotification, SessionUpdate, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields,
+    ToolCallUpdateFields, UsageUpdate,
 };
 use agent_client_protocol::{Client, v1::ConnectionTo};
 use anyhow::{Result, anyhow};
@@ -50,7 +50,11 @@ pub async fn run_turn_v1(
     cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<String> {
     let mut tool_index = 0u64;
-    let reply = Agent::run_user_turn_shared(agent, user_text, |ev| {
+    let usage_agent = Arc::clone(&agent);
+    let result = Agent::run_user_turn_shared(
+        agent,
+        user_text,
+        |ev| {
             if let Err(error) = (|| -> Result<()> {
                 match ev {
                     ObserveEvent::ModelWait => {}
@@ -108,10 +112,42 @@ pub async fn run_turn_v1(
             })() {
                 eprintln!("lightrs: session/update failed: {error:#}");
             }
-        }, cancel, None, None)
-        .await?;
+        },
+        cancel,
+        None,
+        None,
+    )
+    .await;
 
-    Ok(reply)
+    // ACP's usage_update is context-window state, not a billing counter:
+    // emit the post-turn estimate so clients can render live context pressure.
+    if let Err(error) = send_usage_update(connection, session_id, &usage_agent).await {
+        eprintln!("lightrs: usage_update failed: {error:#}");
+    }
+    result
+}
+
+/// Current context estimate → ACP `usage_update` when the model's window is
+/// known. Unknown-model windows omit the update rather than inventing a size.
+pub fn usage_update(agent: &Agent) -> Option<SessionUpdate> {
+    let window = crate::config::model_context_window(agent.client.model())?;
+    Some(SessionUpdate::UsageUpdate(UsageUpdate::new(
+        u64::from(agent.estimated_context_tokens),
+        u64::from(window),
+    )))
+}
+
+async fn send_usage_update(
+    connection: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    agent: &Arc<tokio::sync::Mutex<Agent>>,
+) -> agent_client_protocol::Result<()> {
+    let mut guard = agent.lock().await;
+    guard.refresh_context_estimate();
+    let Some(update) = usage_update(&guard) else {
+        return Ok(());
+    };
+    connection.send_notification(SessionNotification::new(session_id.clone(), update))
 }
 
 /// Parse `todo_write` arguments into items, for plan emission in both
@@ -262,5 +298,35 @@ mod tests {
     fn workdir_from_cwd_empty_uses_current_dir() {
         assert_eq!(workdir_from_cwd(""), std::env::current_dir().unwrap());
         assert_eq!(workdir_from_cwd("/tmp"), PathBuf::from("/tmp"));
+    }
+
+    fn usage_agent(model: &str) -> Agent {
+        let client = crate::provider::LlmClient::new(
+            "http://127.0.0.1".into(),
+            "k".into(),
+            model.into(),
+        );
+        Agent::new(
+            client,
+            Arc::from(Path::new(".")),
+            crate::tools::ShellPolicy::default(),
+        )
+    }
+
+    #[test]
+    fn usage_update_maps_context_estimate_to_known_window() {
+        let mut agent = usage_agent("kimi-k2-0905-preview");
+        agent.estimated_context_tokens = 42;
+        let Some(SessionUpdate::UsageUpdate(update)) = usage_update(&agent) else {
+            panic!("expected a usage update")
+        };
+        assert_eq!(update.used, 42);
+        assert_eq!(update.size, 262_144);
+    }
+
+    #[test]
+    fn usage_update_is_omitted_for_unknown_model_windows() {
+        let agent = usage_agent("unknown-local-model");
+        assert!(usage_update(&agent).is_none());
     }
 }

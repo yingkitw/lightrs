@@ -41,7 +41,7 @@ impl Acp {
                 "--base-url",
                 base,
                 "--model",
-                "m",
+                "kimi-k2-0905-preview",
                 "--workdir",
                 home.to_str().unwrap(),
                 "acp",
@@ -155,6 +155,12 @@ fn acp_v1_full_session_lifecycle() {
     assert!(streamed.contains("acp hello"), "streamed: {streamed}");
     let resp = frames.last().unwrap();
     assert_eq!(resp["result"]["stopReason"], "end_turn", "resp: {resp}");
+    let usage = frames
+        .iter()
+        .find(|m| m["params"]["update"]["sessionUpdate"] == "usage_update")
+        .expect("usage_update frame");
+    assert_eq!(usage["params"]["update"]["size"], 262_144, "usage: {usage}");
+    assert!(usage["params"]["update"]["used"].as_u64().unwrap() > 0);
 
     // Cancel: the hanging second request must end with stopReason=cancelled.
     acp.send(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/prompt",
@@ -292,6 +298,11 @@ fn acp_v2_full_session_lifecycle() {
     assert!(streamed.contains("acp v2 hello"), "streamed: {streamed}");
     let idle = frames.last().unwrap();
     assert_eq!(idle["params"]["update"]["stopReason"], "end_turn");
+    let usage = frames
+        .iter()
+        .find(|m| m["params"]["update"]["sessionUpdate"] == "usage_update")
+        .expect("usage_update frame");
+    assert_eq!(usage["params"]["update"]["size"], 262_144, "usage: {usage}");
 
     acp.send(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/prompt",
         "params":{"sessionId":sid,"prompt":[{"type":"text","text":"hang"}]}}));

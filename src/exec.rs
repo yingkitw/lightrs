@@ -2,15 +2,139 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use serde_json::{Value, json};
 
-use crate::agent::Agent;
+use crate::agent::{Agent, ObserveEvent, TokenStats};
 use crate::config::AppConfig;
 use crate::tools::ShellPolicy;
+
+/// Streaming-JSONL turn state. `exec --jsonl` carries the useful part of the
+/// Codex `exec --json` interface into lightrs: stable item ids, item lifecycle
+/// events, and end-of-turn usage — while leaving the lightrs tool model intact.
+#[derive(Default)]
+struct JsonlEvents {
+    assistant: String,
+    reasoning: String,
+    tool_index: u64,
+}
+
+impl JsonlEvents {
+    fn turn_started(model: &str, workdir: &Path) -> Value {
+        json!({
+            "type": "turn.started",
+            "model": model,
+            "workdir": workdir.display().to_string(),
+        })
+    }
+
+    fn observe(&mut self, ev: &ObserveEvent<'_>) -> Vec<Value> {
+        match ev {
+            ObserveEvent::ModelWait => Vec::new(),
+            ObserveEvent::AssistantDelta { text } => {
+                self.assistant.push_str(text);
+                vec![json!({
+                    "type": "item.updated",
+                    "item": {
+                        "id": "assistant-1",
+                        "type": "agent_message",
+                        "text": self.assistant,
+                    }
+                })]
+            }
+            ObserveEvent::ThinkingDelta { text } => {
+                self.reasoning.push_str(text);
+                vec![json!({
+                    "type": "item.updated",
+                    "item": {
+                        "id": "reasoning-1",
+                        "type": "reasoning",
+                        "text": self.reasoning,
+                    }
+                })]
+            }
+            ObserveEvent::ToolStart { name, arguments } => {
+                self.tool_index += 1;
+                vec![json!({
+                    "type": "item.started",
+                    "item": {
+                        "id": format!("tool-{}", self.tool_index),
+                        "type": "tool_call",
+                        "name": name,
+                        "arguments": arguments,
+                        "status": "in_progress",
+                    }
+                })]
+            }
+            ObserveEvent::ToolEnd { body } => {
+                let status = if body.starts_with("error") { "failed" } else { "completed" };
+                vec![json!({
+                    "type": "item.completed",
+                    "item": {
+                        "id": format!("tool-{}", self.tool_index),
+                        "type": "tool_call",
+                        "output": clip(body, 20_000),
+                        "status": status,
+                    }
+                })]
+            }
+        }
+    }
+
+    fn reasoning_completed(text: &str) -> Value {
+        json!({
+            "type": "item.completed",
+            "item": {
+                "id": "reasoning-1",
+                "type": "reasoning",
+                "text": text,
+            }
+        })
+    }
+
+    fn assistant_completed(text: &str) -> Value {
+        json!({
+            "type": "item.completed",
+            "item": {
+                "id": "assistant-1",
+                "type": "agent_message",
+                "text": text,
+            }
+        })
+    }
+
+    fn turn_completed(stats: &TokenStats, context_tokens: u32) -> Value {
+        json!({
+            "type": "turn.completed",
+            "usage": {
+                "input_tokens": stats.turn_prompt,
+                "output_tokens": stats.turn_completion,
+                "calls": stats.turn_calls,
+                "context_tokens": context_tokens,
+            }
+        })
+    }
+
+    fn turn_failed(error: &anyhow::Error) -> Value {
+        json!({
+            "type": "turn.failed",
+            "error": { "message": format!("{error:#}") }
+        })
+    }
+}
+
+fn clip(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+fn print_jsonl(event: Value) {
+    println!("{}", serde_json::to_string(&event).expect("jsonl event serializes"));
+}
 
 pub async fn run_prompt(
     mut cfg: AppConfig,
     prompt: String,
     json: bool,
+    jsonl: bool,
     approve_shell: bool,
     output_schema: Option<String>,
 ) -> Result<String> {
@@ -50,11 +174,48 @@ pub async fn run_prompt(
         ),
         None => prompt,
     };
-    let text = Agent::run_user_turn_headless(agent, prompt, |_| {}).await?;
-    if output_schema.is_some() {
-        validate_json_reply(&text)?;
+
+    let mut jsonl_events = jsonl.then(JsonlEvents::default);
+    if jsonl {
+        print_jsonl(JsonlEvents::turn_started(&cfg.model, &cfg.workdir));
     }
-    if json {
+    let result = Agent::run_user_turn_headless(Arc::clone(&agent), prompt, |ev| {
+        if let Some(events) = jsonl_events.as_mut() {
+            for event in events.observe(&ev) {
+                print_jsonl(event);
+            }
+        }
+    })
+    .await;
+    let text = match result {
+        Ok(text) => text,
+        Err(error) => {
+            if jsonl {
+                print_jsonl(JsonlEvents::turn_failed(&error));
+            }
+            return Err(error);
+        }
+    };
+    if output_schema.is_some()
+        && let Err(error) = validate_json_reply(&text)
+    {
+        if jsonl {
+            print_jsonl(JsonlEvents::turn_failed(&error));
+        }
+        return Err(error);
+    }
+    if jsonl {
+        if let Some(events) = jsonl_events.as_ref()
+            && !events.reasoning.is_empty()
+        {
+            print_jsonl(JsonlEvents::reasoning_completed(&events.reasoning));
+        }
+        print_jsonl(JsonlEvents::assistant_completed(&text));
+        let mut guard = agent.lock().await;
+        guard.refresh_context_estimate();
+        let summary = guard.token_summary();
+        print_jsonl(JsonlEvents::turn_completed(&summary.stats, summary.estimate));
+    } else if json {
         println!(
             "{}",
             serde_json::json!({
@@ -90,11 +251,12 @@ pub fn run_prompt_blocking(
     cfg: AppConfig,
     prompt: String,
     json: bool,
+    jsonl: bool,
     approve_shell: bool,
     output_schema: Option<String>,
 ) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(run_prompt(cfg, prompt, json, approve_shell, output_schema))?;
+    rt.block_on(run_prompt(cfg, prompt, json, jsonl, approve_shell, output_schema))?;
     Ok(())
 }
 #[cfg(test)]
@@ -112,5 +274,50 @@ mod tests {
     fn validate_json_reply_rejects_prose() {
         assert!(validate_json_reply("sure, here is the answer").is_err());
         assert!(validate_json_reply("```\nnot json\n```").is_err());
+    }
+
+    #[test]
+    fn jsonl_events_aggregate_assistant_deltas() {
+        let mut events = JsonlEvents::default();
+        let first = events.observe(&ObserveEvent::AssistantDelta { text: "hel" });
+        let second = events.observe(&ObserveEvent::AssistantDelta { text: "lo" });
+        assert_eq!(first[0]["item"]["text"], "hel");
+        assert_eq!(second[0]["item"]["text"], "hello");
+        assert_eq!(second[0]["type"], "item.updated");
+    }
+
+    #[test]
+    fn jsonl_tool_events_use_stable_ids_and_failure_status() {
+        let mut events = JsonlEvents::default();
+        let started = events.observe(&ObserveEvent::ToolStart {
+            name: "read_file",
+            arguments: "{}",
+        });
+        let ended = events.observe(&ObserveEvent::ToolEnd { body: "error: missing" });
+        assert_eq!(started[0]["item"]["id"], "tool-1");
+        assert_eq!(ended[0]["item"]["id"], "tool-1");
+        assert_eq!(ended[0]["item"]["status"], "failed");
+    }
+
+    #[test]
+    fn jsonl_turn_completed_carries_usage() {
+        let stats = TokenStats {
+            turn_prompt: 10,
+            turn_completion: 3,
+            turn_calls: 1,
+            ..TokenStats::default()
+        };
+        let event = JsonlEvents::turn_completed(&stats, 42);
+        assert_eq!(event["usage"]["input_tokens"], 10);
+        assert_eq!(event["usage"]["output_tokens"], 3);
+        assert_eq!(event["usage"]["context_tokens"], 42);
+    }
+
+    #[test]
+    fn jsonl_turn_failed_is_a_terminal_event() {
+        let error = anyhow::anyhow!("bad schema reply");
+        let event = JsonlEvents::turn_failed(&error);
+        assert_eq!(event["type"], "turn.failed");
+        assert_eq!(event["error"]["message"], "bad schema reply");
     }
 }

@@ -643,3 +643,9 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
   flaky to github.com:443 — a push can time out *silently* (exit 0, no
   output). After pushing, confirm with `git status -sb` (no "ahead") or
   `git ls-remote origin main`; retry the push before assuming success.
+
+## rcode migration: structured events + ACP usage (2026-12-01)
+
+- `exec --jsonl` is a reducer problem, not a print-the-observer problem: aggregate assistant/reasoning deltas into stable synthetic items (`assistant-1`, `reasoning-1`) and emit cumulative `item.updated` values. Tool rows use monotonic `tool-N` ids; `turn.completed` is the only usage carrier, so scripts do not need provider-specific SSE parsing.
+- ACP `usage_update` means **context-window occupancy**, not cumulative billing. Populate `used` from `estimated_context_tokens` after `refresh_context_estimate()` and `size` from `model_context_window`; omit the update for unknown models instead of inventing a denominator.
+- Emit `usage_update` after both success and failure tails in v1/v2 — clients care that context pressure is current even when the model errored — but treat notification failure as non-fatal (`eprintln`/drop), never fail the completed prompt because a UI metric could not be delivered.

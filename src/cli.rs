@@ -70,8 +70,11 @@ pub enum Command {
         #[arg(short)]
         prompt: String,
         /// Print `{"text":...}` instead of plain text
-        #[arg(long)]
+        #[arg(long, conflicts_with = "jsonl")]
         json: bool,
+        /// Stream machine-readable JSONL turn/item events instead of plain text
+        #[arg(long)]
+        jsonl: bool,
         /// Auto-approve shell commands (no TUI); allowlist still applies
         #[arg(long)]
         approve_shell: bool,

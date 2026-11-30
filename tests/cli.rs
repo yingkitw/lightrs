@@ -7,7 +7,7 @@ mod support;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use support::{serve_bodies, sse_text};
+use support::{serve_bodies, sse_chunk, sse_text};
 
 fn lightrs() -> Command {
     Command::new(env!("CARGO_BIN_EXE_lightrs"))
@@ -319,6 +319,56 @@ fn exec_json_wraps_reply() {
     let v: serde_json::Value = serde_json::from_str(stdout(&out).trim()).unwrap();
     assert_eq!(v["text"], "json reply");
     assert_eq!(v["model"], "m");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+
+#[test]
+fn exec_jsonl_streams_turn_items_and_usage() {
+    let home = tmp("execjsonl");
+    let body = format!(
+        "{}{}data: [DONE]\n\n",
+        sse_chunk(serde_json::json!({"choices":[{"delta":{"content":"jsonl reply"},"finish_reason":null}]})),
+        sse_chunk(serde_json::json!({
+            "choices":[{"delta":{},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}
+        })),
+    );
+    let (base, _reqs) = serve_bodies(vec![body]);
+    let out = run_isolated(
+        &home,
+        &[
+            "exec",
+            "-p",
+            "hi",
+            "--jsonl",
+            "--provider",
+            "kimi",
+            "--kimi-api-key",
+            "k",
+            "--base-url",
+            &base,
+            "--model",
+            "m",
+            "--workdir",
+            home.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let events: Vec<serde_json::Value> = stdout(&out)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let types: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert_eq!(
+        types,
+        vec!["turn.started", "item.updated", "item.completed", "turn.completed"],
+        "events: {events:?}"
+    );
+    assert_eq!(events[1]["item"]["type"], "agent_message");
+    assert_eq!(events[2]["item"]["text"], "jsonl reply");
+    assert_eq!(events[3]["usage"]["input_tokens"], 10);
+    assert_eq!(events[3]["usage"]["output_tokens"], 3);
     let _ = std::fs::remove_dir_all(&home);
 }
 
