@@ -29,6 +29,11 @@ async fn plan_mode_denies_writes_and_shell_but_reads() {
             "read_file",
             &serde_json::json!({"path": "present.txt"}).to_string(),
         ),
+        (
+            "c4",
+            "calculate",
+            &serde_json::json!({"expression": "(2 + 3) * 4"}).to_string(),
+        ),
     ]);
     let (base, _reqs) = serve_bodies(vec![calls, sse_text("plan ready")]);
 
@@ -68,6 +73,11 @@ async fn plan_mode_denies_writes_and_shell_but_reads() {
         bodies[2].contains("real content"),
         "read_file still runs in plan mode: {}",
         bodies[2]
+    );
+    assert!(
+        bodies[3].ends_with(":20"),
+        "calculate still runs in plan mode: {}",
+        bodies[3]
     );
     assert!(!dir.join("nope.txt").exists());
     assert!(!dir.join("other.txt").exists());

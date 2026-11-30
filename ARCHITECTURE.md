@@ -16,7 +16,7 @@ skills/                 SKILL.md discovery + rules; `$id` attach + system catalo
 commands.rs             `.claude/commands/*.md` → `/name` project slash commands
 audit.rs                `.lightrs/audit.log` JSONL of run_command decisions
 mentions.rs             @file attach for API user messages (workdir-scoped)
-tools/                  schemas, fs/shell/grep, diff (similar), ToolOutcome, todo.rs (task list),
+tools/                  schemas, fs/shell/grep, calc (safe arithmetic), diff (similar), ToolOutcome, todo.rs (task list),
                         redact (secrets), injection (prompt-injection scan on tool output)
 mcp/                    stdio MCP client — newline JSON-RPC, lazy spawn, `mcp_call` tool
 lsp/                    stdio LSP client — Content-Length framed, didOpen/didChange sync, `lsp` tool

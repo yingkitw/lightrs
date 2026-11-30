@@ -1,4 +1,5 @@
 mod backup;
+mod calc;
 mod diff;
 mod edit_match;
 mod fs;
@@ -99,6 +100,10 @@ fn execute_tool_raw(
     cancel: Option<&tokio::sync::watch::Receiver<bool>>,
 ) -> ToolOutcome {
     match name {
+        "calculate" => match parse::<calc::CalculateArgs>(arguments).and_then(calc::calculate) {
+            Ok(s) => ToolOutcome::ok(s),
+            Err(e) => ToolOutcome::ok(format!("error: {e:#}")),
+        },
         "read_file" => match parse::<fs::ReadFileArgs>(arguments)
             .and_then(|a| fs::read_file(workdir, a, shell_policy.read_roots()))
         {
@@ -279,5 +284,18 @@ mod tests {
         let fd = out.file_diff.unwrap();
         assert_eq!(fd.lines_added, 1);
         assert_eq!(fd.lines_removed, 1);
+    }
+
+    #[test]
+    fn calculate_evaluates_arithmetic_without_shell() {
+        let out = execute_tool(
+            Path::new("."),
+            "calculate",
+            r#"{"expression":"(1 + 2) * 3"}"#,
+            &ShellPolicy::default(),
+            false,
+            None,
+        );
+        assert_eq!(out.body, "9");
     }
 }

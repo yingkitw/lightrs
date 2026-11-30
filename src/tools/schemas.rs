@@ -223,6 +223,20 @@ pub fn tool_schemas() -> Vec<serde_json::Value> {
         serde_json::json!({
             "type": "function",
             "function": {
+                "name": "calculate",
+                "description": "Evaluate a basic arithmetic expression safely without shell execution. Supports digits, decimal points, +, -, *, /, parentheses, commas as thousands separators, and whitespace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "expression": { "type": "string", "description": "Arithmetic expression, max 512 chars" }
+                    },
+                    "required": ["expression"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
                 "name": "run_command",
                 "description": "Run a shell command in the workdir (sh -c). Use for builds, git, etc.",
                 "parameters": {

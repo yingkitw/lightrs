@@ -54,6 +54,7 @@ const TOOLS: &[&str] = &[
     "glob_file_search",
     "multi_edit",
     "run_command",
+    "calculate",
     "todo_write",
     "web_fetch",
     "ask_user",
