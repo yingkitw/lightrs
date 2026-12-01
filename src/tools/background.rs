@@ -385,7 +385,9 @@ mod tests {
 
     fn wait_finished(id: &str) -> Status {
         let task = find(id).unwrap();
-        for _ in 0..40 {
+        // Full-suite runs parallelize hundreds of tests; a trivial shell can
+        // still wait seconds for a process slot on a loaded machine.
+        for _ in 0..200 {
             let status = status_of(&task);
             if !status.active() {
                 return status;
