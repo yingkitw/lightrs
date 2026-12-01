@@ -3,7 +3,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::chat::ToolCall;
 use crate::provider::INTERRUPTED;
-use crate::tools::{RunCommandArgs, ShellPolicy, ToolOutcome};
+use crate::tools::{ShellPolicy, ToolOutcome, command_for_approval};
 use crate::tui::{AgentEvent, AskUserRequest, CommandApproval};
 
 /// Result of shell gating before `execute_tool`.
@@ -24,9 +24,7 @@ pub(crate) async fn resolve_shell_approvals(
 ) -> Result<Option<bool>> {
     let commands: Vec<String> = calls
         .iter()
-        .filter(|c| c.function.name == "run_command")
-        .filter_map(|c| serde_json::from_str::<RunCommandArgs>(&c.function.arguments).ok())
-        .map(|a| a.command)
+        .filter_map(|c| command_for_approval(&c.function.name, &c.function.arguments))
         .filter(|cmd| policy.needs_interactive_approval(cmd))
         .collect();
     if commands.is_empty() {
@@ -54,18 +52,17 @@ pub(crate) fn resolve_shell_gate(
     verdict: Option<bool>,
     headless: bool,
 ) -> Result<ShellGate> {
-    if name != "run_command" {
+    let Some(command) = command_for_approval(name, args) else {
         return Ok(ShellGate::NotShell);
-    }
-    let parsed: RunCommandArgs = serde_json::from_str(args).context("parse run_command JSON")?;
-    if !policy.needs_interactive_approval(&parsed.command) {
+    };
+    if !policy.needs_interactive_approval(&command) {
         return Ok(ShellGate::Run {
             bypass_allowlist: false,
         });
     }
     match verdict {
         Some(true) => Ok(ShellGate::Run {
-            bypass_allowlist: policy.is_restrictive() && !policy.is_allowed(&parsed.command),
+            bypass_allowlist: policy.is_restrictive() && !policy.is_allowed(&command),
         }),
         _ => Ok(ShellGate::Denied(
             if headless {

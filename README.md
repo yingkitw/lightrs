@@ -5,12 +5,14 @@ A minimal terminal coding agent inspired by pi / opencode. Single Rust binary, O
 ## Install
 
 ```bash
+# Terminal UI (default: TUI + syntect, no ACP) — ~4.2 MB binary
 cargo install --path .
-# or
-cargo build --release          # default: TUI + syntect (no ACP) — ~4.2 MB binary
 
-# ACP server (Zed, JetBrains): `cargo build --release --features full`
-# Smallest TUI (~3.0 MB, plain code fences): `cargo build --release --no-default-features`
+# ACP server for Zed / JetBrains / lightdesktop
+cargo install --path . --features full
+
+# Smallest TUI (~3.0 MB, plain code fences)
+cargo build --release --no-default-features
 ```
 
 ## API keys
@@ -23,7 +25,7 @@ Set one key for your provider (or use flags / config file):
 | Kimi     | `MOONSHOT_API_KEY` |
 | MiniMax  | `MINIMAX_API_KEY` |
 
-Optional config: `~/.config/lightrs/config.toml` (see `config.example.toml`). Optional `[shell].allowlist` prefixes restrict `run_command`; `require_approval = true` or an allowlist block triggers a **y/n** prompt in the TUI before the shell runs.
+Optional config: `~/.config/lightrs/config.toml` (see `config.example.toml`). Optional `[shell].allowlist` prefixes restrict `run_command`; `require_approval = true` or an allowlist block triggers a **y/n** prompt in the TUI before the shell runs. Web search is optional too: set `BRAVE_SEARCH_API_KEY` (or `[web].brave_api_key`) to enable the `web_search` tool.
 
 ## Usage
 
@@ -85,7 +87,7 @@ lightrs --provider kimi --base-url https://api.moonshot.cn/v1
 - `Ctrl+C` / `q` — quit (when idle); while busy these interrupt instead
 - `/` — slash commands (not sent to the model); `Tab` completes
 - `!cmd` — run a shell command locally (no model turn); output shows as a `[sys]` row. Allowlist bypassed (you typed it), deny list + `[sandbox]` still apply
-- `/help` — list commands (`/clear`, `/compact`, `/rewind`, `/branch`, `/undo`, `/diff`, `/export`, `/status`, `/model`, `/context`, `/reload`, `/trust`, `/quiet`, `/skills`, `/cd`, `/cwd`, `/todo`, `/editor`, `/doctor`, `/init`, `/quit`, …)
+- `/help` — list commands (`/clear`, `/compact`, `/rewind`, `/branch`, `/undo`, `/diff`, `/export`, `/status`, `/model`, `/context`, `/reload`, `/trust`, `/quiet`, `/skills`, `/cd`, `/cwd`, `/todo`, `/memory`, `/editor`, `/doctor`, `/init`, `/quit`, …)
 - `/cd <path>` — switch working directory mid-session (keeps the conversation); `/editor` — draft the prompt in `$EDITOR`; `/todo` — show the agent's task list
 - `.claude/commands/*.md` — project slash commands (`/name` sends the file body to the model, args appended)
 - Session header shows **version, provider, model, path:git-branch, context size (+ % of the model's window), API host**; `/status` prints full details and `/context` shows where the tokens sit (per-role breakdown, heaviest messages, current-turn real usage). A `turn · N calls · X in + Y out · Ns` line closes each turn (`/quiet` silences routine token lines)
@@ -116,7 +118,7 @@ lightrs acp --provider kimi
 lightrs acp --protocol v2   # draft ACP v2 session lifecycle
 ```
 
-Wire the binary in your client’s agent settings (command + same env vars as the TUI). Logs go to **stderr**; **stdout** is JSON-RPC only. Clients get the same `/` surface as the TUI minus terminal-only commands: the agent advertises its built-ins (`/clear /compact /context /cwd /diff /doctor /fork /init /model /skills /status /todo /undo`) plus `.claude/commands` files in an `available_commands_update` right after `session/new` — handled ones run agent-side with no model turn, `/init` expands into a turn, and built-ins shadow same-name project files.
+Wire the binary in your client’s agent settings (command + same env vars as the TUI). Logs go to **stderr**; **stdout** is JSON-RPC only. Clients get the same `/` surface as the TUI minus terminal-only commands: the agent advertises its built-ins (`/clear /compact /context /cwd /diff /doctor /fork /init /memory /model /skills /status /todo /undo`) plus `.claude/commands` files in an `available_commands_update` right after `session/new` — handled ones run agent-side with no model turn, `/init` expands into a turn, and built-ins shadow same-name project files.
 
 ### Import from OpenCode
 
@@ -136,7 +138,7 @@ At runtime, lightrs **discovers skills** from that tree plus `~/.cursor/skills`,
 ## Design
 
 - One OpenAI-compatible HTTP client for all backends (optional streaming SSE)
-- Fixed tool set (14): fs read/write/patch, `grep`, `list_dir`, `glob_file_search`, `run_command`, `todo_write`, `web_fetch`, `ask_user`, `spawn_agent` (sub-agents), `mcp_call` + `lsp` (stdio servers, config-declared)
+- Fixed tool set (17): fs read/write/patch/multi-edit, `grep`, `list_dir`, `glob_file_search`, `run_command`, `background_task`, `calculate`, `todo_write`, `web_fetch`, `web_search`, `ask_user`, `spawn_agent` (sub-agents), `mcp_call` + `lsp` (stdio servers, config-declared)
 - Tokio agent worker + sync TUI thread; per-project session JSON under `~/.config/lightrs/sessions/` (user/agent/tool turns; ephemeral `[sys]` omitted)
 - Main crates: `ratatui`, `reqwest`, `pulldown-cmark`, `syntect`, `similar` (write diffs)
 
@@ -149,7 +151,7 @@ Compared 2026-11-16 against Claude Code, Codex CLI, OpenCode, and pi — ✅ shi
 |---|---|---|---|---|---|
 | Stack / footprint | Rust, ~4.2M bin, 13 deps | Node/TS | Rust | TS/Bun + Go TUI | TS |
 | Providers | GLM/Kimi/MiniMax + any OpenAI-compat | Anthropic | OpenAI | 75+ | multi |
-| Tools | 14, all bounded | ~15 | shell+patch | ~12 + LSP | 8 + ext |
+| Tools | 17, all bounded | ~15 | shell+patch | ~12 + LSP | 8 + ext |
 | Web fetch | ✅ | ✅ | ✅ | ✅ | ext |
 | MCP / sub-agents / LSP | ✅ (stdio, lean) | ✅ | ◐/—/— | ✅ | ext |
 | Plan/read-only mode | ✅ `/plan` `--read-only` | ✅ | ✅ | ✅ | ext |
@@ -163,4 +165,4 @@ Compared 2026-11-16 against Claude Code, Codex CLI, OpenCode, and pi — ✅ shi
 
 **Gaps worth adopting** (ranked in TODO brainstorm): all adopted — `web_fetch`, plan mode, `/fork` + `/resume`, `[shell].format_command`, turn-end bell, `--output-schema`, `ask_user`.
 
-**Deliberate non-goals**: hooks, keyring, worktrees, semantic index, tree-sitter, plugins, vim mode, image input, share links. (MCP/sub-agents/LSP/OS-sandbox graduated from this list — see the lean implementations above.)
+**Deliberate non-goals**: hooks, keyring, worktrees, semantic index, tree-sitter, plugins, vim mode, image input/OCR, PDF extraction, browser OAuth flows, realtime websocket steering, Watsonx-specific backend support, provider-cost tables, share links. (MCP/sub-agents/LSP/OS-sandbox graduated from this list — see the lean implementations above.)

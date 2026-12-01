@@ -36,6 +36,8 @@ const ARCHITECTURE_PATHS: &[(&str, &str)] = &[
     ("src/tui/run/observe.rs", "observe"),
     ("src/tui/editor.rs", "editor.rs"),
     ("src/tools/todo.rs", "todo"),
+    ("src/tools/background.rs", "background"),
+    ("src/memory.rs", "memory.rs"),
     ("src/mcp/mod.rs", "mcp"),
     ("src/lsp/mod.rs", "lsp"),
     ("src/tools/sandbox.rs", "sandbox"),
@@ -57,6 +59,8 @@ const TOOLS: &[&str] = &[
     "calculate",
     "todo_write",
     "web_fetch",
+    "web_search",
+    "background_task",
     "ask_user",
     "spawn_agent",
     "mcp_call",
@@ -66,7 +70,7 @@ const TOOLS: &[&str] = &[
 const SLASH: &[&str] = &[
     "help", "clear", "cwd", "cd", "todo", "editor", "status", "model", "context", "reload", "quiet",
     "skills", "export", "copy", "diff", "theme", "compact", "rewind", "branch", "undo", "plan",
-    "fork", "resume", "quit", "trust",
+    "fork", "resume", "quit", "trust", "memory",
 ];
 
 #[test]

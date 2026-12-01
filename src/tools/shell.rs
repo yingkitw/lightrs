@@ -241,6 +241,8 @@ pub(crate) fn kill_process_tree(child: &mut std::process::Child) {
 pub(crate) fn kill_process_group(pgid: u32) {
     let _ = Command::new("kill")
         .args(["-KILL", "--", &format!("-{pgid}")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
 }
 

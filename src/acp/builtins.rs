@@ -48,6 +48,7 @@ pub const BUILTINS: &[Builtin] = &[
         description: "draft AGENTS.md for this project",
         prompt: true,
     },
+    builtin("memory", "remember/search/delete project or global memories"),
     builtin("model", "show or switch the model (/model [name|provider [name]])"),
     builtin("skills", "list installed skills ($id to invoke)"),
     builtin("status", "session + context summary"),
@@ -122,6 +123,17 @@ pub async fn run(b: &Builtin, args: &str, ctx: Ctx<'_>) -> Result<String> {
             format!("session forked → {slug}")
         }
         "model" => model_cmd(args, &ctx).await?,
+        "memory" => {
+            let (text, mutated) = crate::memory::command(
+                args,
+                ctx.workdir,
+                &crate::paths::home_dir(),
+            )?;
+            if mutated {
+                ctx.agent.lock().await.refresh_system_prompt();
+            }
+            text
+        }
         "clear" => {
             ctx.agent.lock().await.clear_conversation();
             "agent context cleared — the next prompt starts fresh (your client transcript is unchanged)".to_string()

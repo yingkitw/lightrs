@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -10,16 +11,35 @@ const BACKUP_DIR: &str = ".lightrs/backups";
 /// the newest per path, so the tail is preserved and growth stays bounded.
 const MAX_BACKUPS: usize = 256;
 
+/// Backup names double as their ordering key. Wall-clock nanoseconds can repeat
+/// in a burst (and old backups used whole seconds), so keep a process-local
+/// monotonic lower bound: every snapshot in this process gets a distinct,
+/// increasing timestamp while remaining wall-clock ordered across restarts.
+static LAST_BACKUP_TS: AtomicU64 = AtomicU64::new(0);
+
+fn backup_timestamp() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .min(u64::MAX as u128) as u64;
+    let mut last = LAST_BACKUP_TS.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.saturating_add(1));
+        match LAST_BACKUP_TS.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => last = actual,
+        }
+    }
+}
+
 /// Snapshot `content` before overwrite; returns backup path relative to workdir when created.
 pub fn snapshot_prior(workdir: &Path, file: &Path, content: &str) -> Result<Option<PathBuf>> {
     let rel = file
         .strip_prefix(workdir)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| file.display().to_string());
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let ts = backup_timestamp();
     let safe = rel.replace('/', "__");
     let dest = workdir.join(BACKUP_DIR).join(format!("{safe}.{ts}.bak"));
     if let Some(parent) = dest.parent() {
@@ -142,6 +162,12 @@ mod tests {
         // Undo path intact: newest snapshot for a recent file resolves.
         assert!(latest_backup_for_rel(&dir, "f258.txt").unwrap().is_some());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_timestamps_are_unique_and_increasing_in_a_burst() {
+        let stamps: Vec<u64> = (0..1_000).map(|_| backup_timestamp()).collect();
+        assert!(stamps.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]

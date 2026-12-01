@@ -17,7 +17,8 @@ use tokio::sync::Mutex;
 
 use crate::acp::builtins;
 use crate::acp::engine::{
-    expand_slash, make_agent, prompt_text, run_turn_v1, send_chunk, workdir_from_cwd,
+    expand_slash, make_agent, prompt_text, run_turn_v1, send_chunk, send_usage_update,
+    workdir_from_cwd,
 };
 use crate::agent::Agent as LightAgent;
 use crate::chat::{UiMessage, UiRole};
@@ -221,12 +222,22 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                             if !commands.is_empty() {
                                 let _ = connection.send_notification(
                                     agent_client_protocol::v1::schema::SessionNotification::new(
-                                        id,
+                                        id.clone(),
                                         agent_client_protocol::v1::schema::SessionUpdate::AvailableCommandsUpdate(
                                             agent_client_protocol::v1::schema::AvailableCommandsUpdate::new(commands),
                                         ),
                                     ),
                                 );
+                            }
+                            let agent = {
+                                let sessions = state.sessions.lock().await;
+                                sessions.get(&id).map(|e| Arc::clone(&e.agent))
+                            };
+                            if let Some(agent) = agent
+                                && let Err(error) =
+                                    send_usage_update(&connection, &id, &agent).await
+                            {
+                                eprintln!("lightrs: usage_update failed: {error:#}");
                             }
                             Ok(())
                         }
@@ -257,6 +268,22 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                         ),
                                     );
                                 }
+                            }
+                            let agent = {
+                                let sessions = state.sessions.lock().await;
+                                sessions
+                                    .get(&request.session_id)
+                                    .map(|e| Arc::clone(&e.agent))
+                            };
+                            if let Some(agent) = agent
+                                && let Err(error) = send_usage_update(
+                                    &connection,
+                                    &request.session_id,
+                                    &agent,
+                                )
+                                .await
+                            {
+                                eprintln!("lightrs: usage_update failed: {error:#}");
                             }
                             responder.respond(
                                 LoadSessionResponse::new()
@@ -293,6 +320,22 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                     ),
                                 ),
                             );
+                            let agent = {
+                                let sessions = state.sessions.lock().await;
+                                sessions
+                                    .get(&request.session_id)
+                                    .map(|e| Arc::clone(&e.agent))
+                            };
+                            if let Some(agent) = agent
+                                && let Err(error) = send_usage_update(
+                                    &connection,
+                                    &request.session_id,
+                                    &agent,
+                                )
+                                .await
+                            {
+                                eprintln!("lightrs: usage_update failed: {error:#}");
+                            }
                             responder.respond(SetSessionModeResponse::new())
                         }
                         Err(error) => responder.respond_with_error(
@@ -365,6 +408,11 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                         );
                                         return Ok(());
                                     }
+                                }
+                                if let Err(error) =
+                                    send_usage_update(&task_conn, &session_id, &agent).await
+                                {
+                                    eprintln!("lightrs: usage_update failed: {error:#}");
                                 }
                                 let guard = agent.lock().await;
                                 let _ = crate::session::save(&guard, &workdir);

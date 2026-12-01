@@ -78,7 +78,7 @@ pub enum Command {
         /// Auto-approve shell commands (no TUI); allowlist still applies
         #[arg(long)]
         approve_shell: bool,
-        /// Require the reply to be JSON matching this schema (file path or literal)
+        /// Guide the reply with a JSON schema and require syntactically valid JSON
         #[arg(long, value_name = "SCHEMA")]
         output_schema: Option<String>,
     },

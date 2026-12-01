@@ -142,6 +142,18 @@ fn acp_v1_full_session_lifecycle() {
             .is_some_and(|ms| ms.iter().any(|m| m["id"] == "plan")),
         "modes: {modes}"
     );
+    let commands = acp.wait(|m| {
+        m["params"]["update"]["sessionUpdate"] == "available_commands_update"
+    });
+    assert!(
+        commands["params"]["update"]["availableCommands"]
+            .as_array()
+            .is_some_and(|cmds| cmds.iter().any(|c| c["name"] == "memory")),
+        "available commands: {commands}"
+    );
+    let initial_usage = acp.wait(|m| m["params"]["update"]["sessionUpdate"] == "usage_update");
+    assert_eq!(initial_usage["params"]["update"]["size"], 262_144);
+    assert!(initial_usage["params"]["update"]["used"].as_u64().unwrap() > 0);
 
     // Prompt: streamed agent_message_chunk updates + end_turn response.
     acp.send(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"session/prompt",
@@ -171,6 +183,31 @@ fn acp_v1_full_session_lifecycle() {
     let resp = acp.wait(|m| m["id"] == 3);
     assert_eq!(resp["result"]["stopReason"], "cancelled", "resp: {resp}");
 
+    // `/memory` is a carried built-in: it is handled agent-side with no
+    // provider turn, persists in the isolated workdir store, and replies as
+    // ordinary streamed agent text.
+    acp.send(serde_json::json!({"jsonrpc":"2.0","id":34,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[{"type":"text","text":"/memory add acp memory integration"}]}}));
+    let frames = acp.drain_until(|m| m["id"] == 34);
+    let streamed: String = frames
+        .iter()
+        .filter(|m| m["method"] == "session/update")
+        .filter_map(|m| m["params"]["update"]["content"]["text"].as_str())
+        .collect();
+    assert!(streamed.contains("memory added (project)"), "streamed: {streamed}");
+    assert_eq!(frames.last().unwrap()["result"]["stopReason"], "end_turn");
+    assert!(home.join(".lightrs/memory.json").is_file());
+
+    // Context-changing built-ins emit a fresh usage update even though no
+    // model turn runs — otherwise clients keep showing pre-clear pressure.
+    acp.send(serde_json::json!({"jsonrpc":"2.0","id":35,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[{"type":"text","text":"/clear"}]}}));
+    let frames = acp.drain_until(|m| m["id"] == 35);
+    assert!(
+        frames.iter().any(|m| m["params"]["update"]["sessionUpdate"] == "usage_update"),
+        "/clear frames: {frames:?}"
+    );
+
     // session/set_mode flips the read-only flag; the client learns it via
     // a current_mode_update notification, not the response body.
     acp.send(serde_json::json!({"jsonrpc":"2.0","id":4,"method":"session/set_mode",
@@ -181,6 +218,10 @@ fn acp_v1_full_session_lifecycle() {
             == "current_mode_update"
             && m["params"]["update"]["currentModeId"] == "plan"),
         "frames: {frames:?}"
+    );
+    assert!(
+        frames.iter().any(|m| m["params"]["update"]["sessionUpdate"] == "usage_update"),
+        "set_mode usage frames: {frames:?}"
     );
     assert!(frames.last().unwrap()["result"].is_object(), "set_mode: {frames:?}");
 
@@ -235,6 +276,10 @@ fn acp_v1_session_load_replays_and_restores_context() {
         kinds.iter().any(|k| k == "agent_message_chunk"),
         "replay should include the agent reply: {kinds:?}"
     );
+    assert!(
+        kinds.iter().any(|k| k == "usage_update"),
+        "load should report restored context usage: {kinds:?}"
+    );
     let load = frames.last().unwrap();
     assert!(load["result"].is_object(), "load: {load}");
     assert_eq!(
@@ -279,6 +324,8 @@ fn acp_v2_full_session_lifecycle() {
         "params":{"cwd":home,"mcpServers":[]}}));
     let new = acp.wait(|m| m["id"] == 1);
     let sid = new["result"]["sessionId"].as_str().unwrap().to_string();
+    let initial_usage = acp.wait(|m| m["params"]["update"]["sessionUpdate"] == "usage_update");
+    assert_eq!(initial_usage["params"]["update"]["size"], 262_144);
 
     // v2 prompt returns messageId immediately; the turn result streams as
     // state_update idle notifications carrying stopReason.

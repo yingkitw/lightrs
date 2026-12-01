@@ -1,7 +1,7 @@
 mod export;
 mod undo;
 
-pub use export::export_ui_markdown;
+pub use export::{export_ui, export_ui_markdown};
 pub use undo::{collect_file_diffs, paths_from_last_turn, undo_last_turn};
 
 use std::collections::hash_map::DefaultHasher;

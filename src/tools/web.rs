@@ -17,6 +17,14 @@ pub struct FetchArgs {
     pub url: String,
 }
 
+#[derive(Deserialize)]
+pub struct SearchArgs {
+    pub query: String,
+    /// `web` (default), `news`, or `videos` — maps to Brave's endpoint family.
+    pub kind: Option<String>,
+    pub max_results: Option<usize>,
+}
+
 /// Body cap — same order of magnitude as the read_file tool cap.
 pub(crate) const MAX_BYTES: usize = 64 * 1024;
 
@@ -85,6 +93,150 @@ pub async fn run(_workdir: &Path, args: &str, cancel: Option<&watch::Receiver<bo
             }
         }
         None => fut.await,
+    }
+}
+
+/// Parse args then search Brave, honoring the turn cancel token. The key comes
+/// from `BRAVE_SEARCH_API_KEY`/`BRAVE_API_KEY` or global `[web].brave_api_key`.
+pub async fn run_search(args: &str, cancel: Option<&watch::Receiver<bool>>) -> ToolOutcome {
+    let fut = async {
+        match parse_search_args(args) {
+            Ok(a) => match search_api_key() {
+                Some(key) => match search(&web_client(), BRAVE_API_BASE, &key, a).await {
+                    Ok(s) => ToolOutcome::ok(s),
+                    Err(e) => ToolOutcome::ok(format!("error: {e:#}")),
+                },
+                None => ToolOutcome::ok(
+                    "error: web_search needs BRAVE_SEARCH_API_KEY (or [web].brave_api_key in ~/.config/lightrs/config.toml)".to_string(),
+                ),
+            },
+            Err(e) => ToolOutcome::ok(format!("error: {e:#}")),
+        }
+    };
+    match cancel {
+        Some(rx) => {
+            let mut rx = rx.clone();
+            if *rx.borrow() {
+                return ToolOutcome::ok(INTERRUPTED.to_string());
+            }
+            tokio::select! {
+                out = fut => out,
+                r = rx.changed() => {
+                    let _ = r;
+                    ToolOutcome::ok(INTERRUPTED.to_string())
+                }
+            }
+        }
+        None => fut.await,
+    }
+}
+
+const BRAVE_API_BASE: &str = "https://api.search.brave.com/res";
+
+fn parse_search_args(args: &str) -> Result<SearchArgs> {
+    serde_json::from_str(args).context("parse web_search JSON")
+}
+
+fn search_api_key() -> Option<String> {
+    for name in ["BRAVE_SEARCH_API_KEY", "BRAVE_API_KEY"] {
+        if let Ok(key) = std::env::var(name)
+            && !key.trim().is_empty()
+        {
+            return Some(key);
+        }
+    }
+    let path = crate::paths::lightrs_config_toml();
+    let text = super::read_to_string_capped(&path, 64 * 1024)?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    value
+        .get("web")?
+        .get("brave_api_key")?
+        .as_str()
+        .map(str::to_string)
+        .filter(|s| !s.trim().is_empty())
+}
+
+async fn search(
+    client: &reqwest::Client,
+    api_base: &str,
+    api_key: &str,
+    a: SearchArgs,
+) -> Result<String> {
+    let query = a.query.trim();
+    if query.is_empty() {
+        bail!("query must not be empty");
+    }
+    if query.chars().count() > 400 || query.split_whitespace().count() > 50 {
+        bail!("query is too long (Brave allows 400 chars / 50 words)");
+    }
+    let kind = a.kind.as_deref().unwrap_or("web");
+    if !matches!(kind, "web" | "news" | "videos") {
+        bail!("kind must be web, news, or videos");
+    }
+    let count = a.max_results.unwrap_or(5).clamp(1, 10);
+    let count_text = count.to_string();
+    let mut url = reqwest::Url::parse(&format!(
+        "{}/v1/{kind}/search",
+        api_base.trim_end_matches('/')
+    ))
+    .context("parse search endpoint")?;
+    url.query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("count", count_text.as_str())
+        .append_pair("safesearch", "moderate");
+    let mut resp = client
+        .get(url)
+        .header("X-Subscription-Token", api_key)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .context("search request")?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("Brave search HTTP {status}");
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.context("read search response")? {
+        if body.len() + chunk.len() > MAX_BYTES {
+            bail!("Brave search response exceeds {} bytes", MAX_BYTES);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&body).context("parse search response")?;
+    Ok(format_search_results(&value, kind, count))
+}
+
+fn format_search_results(value: &serde_json::Value, kind: &str, count: usize) -> String {
+    let Some(results) = value
+        .get(kind)
+        .and_then(|section| section.get("results"))
+        .and_then(|results| results.as_array())
+    else {
+        return "no search results".to_string();
+    };
+    let mut out = String::new();
+    for (i, item) in results.iter().take(count).enumerate() {
+        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("(untitled)");
+        let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let snippet = item
+            .get("description")
+            .or_else(|| item.get("snippet"))
+            .or_else(|| item.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        out.push_str(&format!("{}. {}\n   {}\n", i + 1, title, url));
+        if !snippet.trim().is_empty() {
+            out.push_str(&format!("   {}\n", truncate_bytes(snippet.trim(), 500)));
+        }
+        if let Some(date) = item.get("publishedDate").and_then(|v| v.as_str()) {
+            out.push_str(&format!("   published: {date}\n"));
+        }
+    }
+    if out.is_empty() {
+        "no search results".to_string()
+    } else {
+        out.trim_end().to_string()
     }
 }
 
@@ -311,5 +463,93 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("http"));
+    }
+
+    #[test]
+    fn search_results_format_titles_urls_and_dates() {
+        let value = serde_json::json!({
+            "web": {"results": [
+                {"title":"Rust","url":"https://rust-lang.org","description":"systems language","publishedDate":"2026-01-01"},
+                {"title":"Cargo","url":"https://doc.rust-lang.org/cargo","description":"package manager"}
+            ]}
+        });
+        let out = format_search_results(&value, "web", 5);
+        assert!(out.contains("1. Rust"));
+        assert!(out.contains("https://rust-lang.org"));
+        assert!(out.contains("systems language"));
+        assert!(out.contains("published: 2026-01-01"));
+        assert!(out.contains("2. Cargo"));
+    }
+
+    #[tokio::test]
+    async fn search_rejects_oversized_response_before_full_read() {
+        let body = "a".repeat(MAX_BYTES + 1);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let resp: &'static str = Box::leak(resp.into_boxed_str());
+        let base = serve_once(resp).await;
+        let err = search(
+            &build_http_client(),
+            &base,
+            "test-key",
+            SearchArgs {
+                query: "bounded".into(),
+                kind: None,
+                max_results: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err:#}");
+    }
+
+    #[test]
+    fn search_args_reject_overlong_queries() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let err = rt
+            .block_on(search(
+                &build_http_client(),
+                "http://127.0.0.1:9",
+                "key",
+                SearchArgs {
+                    query: "x".repeat(401),
+                    kind: None,
+                    max_results: None,
+                },
+            ))
+            .unwrap_err();
+        assert!(err.to_string().contains("too long"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn search_reads_brave_response() {
+        let body = serde_json::json!({
+            "news": {"results": [
+                {"title":"Release","url":"https://example.com/release","description":"shipped"}
+            ]}
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let resp: &'static str = Box::leak(resp.into_boxed_str());
+        let base = serve_once(resp).await;
+        let out = search(
+            &build_http_client(),
+            &base,
+            "test-key",
+            SearchArgs {
+                query: "release".into(),
+                kind: Some("news".into()),
+                max_results: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("Release"));
+        assert!(out.contains("https://example.com/release"));
     }
 }

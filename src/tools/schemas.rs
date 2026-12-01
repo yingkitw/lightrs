@@ -158,6 +158,22 @@ pub fn tool_schemas() -> Vec<serde_json::Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web with Brave Search and return concise titled results. Requires BRAVE_SEARCH_API_KEY or [web].brave_api_key.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query (max 400 chars / 50 words)" },
+                        "kind": { "type": "string", "enum": ["web", "news", "videos"], "description": "Result family; default web" },
+                        "max_results": { "type": "integer", "description": "1-10, default 5" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }),
         serde_json::json!({
             "type": "function",
             "function": {
@@ -231,6 +247,22 @@ pub fn tool_schemas() -> Vec<serde_json::Value> {
                         "expression": { "type": "string", "description": "Arithmetic expression, max 512 chars" }
                     },
                     "required": ["expression"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "background_task",
+                "description": "Start and manage process-local background shell tasks. start requires command; status/output/cancel require id. Tasks are capped at 64 KiB per stream and are cancelled when the agent exits.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "op": { "type": "string", "enum": ["start", "list", "status", "output", "cancel"], "description": "Operation" },
+                        "command": { "type": "string", "description": "Shell command for op=start" },
+                        "id": { "type": "string", "description": "Task id or unique prefix for status/output/cancel" }
+                    },
+                    "required": ["op"]
                 }
             }
         }),

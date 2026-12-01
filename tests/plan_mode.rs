@@ -34,6 +34,21 @@ async fn plan_mode_denies_writes_and_shell_but_reads() {
             "calculate",
             &serde_json::json!({"expression": "(2 + 3) * 4"}).to_string(),
         ),
+        (
+            "c5",
+            "background_task",
+            &serde_json::json!({"op": "start", "command": "sleep 30"}).to_string(),
+        ),
+        (
+            "c6",
+            "background_task",
+            &serde_json::json!({"op": "cancel", "id": "bg-missing"}).to_string(),
+        ),
+        (
+            "c7",
+            "background_task",
+            &serde_json::json!({"op": "list"}).to_string(),
+        ),
     ]);
     let (base, _reqs) = serve_bodies(vec![calls, sse_text("plan ready")]);
 
@@ -78,6 +93,15 @@ async fn plan_mode_denies_writes_and_shell_but_reads() {
         bodies[3].ends_with(":20"),
         "calculate still runs in plan mode: {}",
         bodies[3]
+    );
+    assert!(
+        bodies[4].contains("plan mode") && bodies[5].contains("plan mode"),
+        "background start/cancel mutate processes and must be denied: {bodies:?}"
+    );
+    assert!(
+        bodies[6].contains("no background tasks"),
+        "background inspection still runs in plan mode: {}",
+        bodies[6]
     );
     assert!(!dir.join("nope.txt").exists());
     assert!(!dir.join("other.txt").exists());

@@ -5,7 +5,7 @@ lib.rs, main.rs         Library + binary; `run()` in lib
 cli.rs                  Commands: tui (default), acp, import, migrate (alias `doctor`), exec
 config/                 Provider, env/file/CLI load, validate_work_path
 chat.rs                 ApiMessage, UiMessage, ToolCallUi, FileDiffUi
-session/                Per-workdir JSON save/load; `export.rs` markdown export, `undo.rs` file-restore
+session/                Per-workdir JSON save/load; `export.rs` Markdown/JSON/CSV export, `undo.rs` file-restore
 paths.rs                ~/.config/lightrs paths (no directories crate)
 provider.rs             `ModelClient` trait + `LlmClient` HTTP impl (SSE→non-stream fallback inside `send`)
 provider/stream.rs      SSE reassembly for streaming + tool_calls + reasoning deltas
@@ -14,9 +14,11 @@ agent/                  mod, turn, approval, prompt, helpers, workdir_context �
 agent/context/          context budget: wire (request window), compact (stored history), tokens (est/usage) — see docs/context.md
 skills/                 SKILL.md discovery + rules; `$id` attach + system catalog
 commands.rs             `.claude/commands/*.md` → `/name` project slash commands
-audit.rs                `.lightrs/audit.log` JSONL of run_command decisions
+audit.rs                `.lightrs/audit.log` JSONL of shell-command decisions
+memory.rs               `/memory` project/global JSON stores + prompt injection
 mentions.rs             @file attach for API user messages (workdir-scoped)
 tools/                  schemas, fs/shell/grep, calc (safe arithmetic), diff (similar), ToolOutcome, todo.rs (task list),
+                        web.rs (fetch + Brave web_search), background.rs (process-local background_task),
                         redact (secrets), injection (prompt-injection scan on tool output)
 mcp/                    stdio MCP client — newline JSON-RPC, lazy spawn, `mcp_call` tool
 lsp/                    stdio LSP client — Content-Length framed, didOpen/didChange sync, `lsp` tool
@@ -114,7 +116,7 @@ Reference: [Codex `codex-rs/tui`](https://github.com/openai/codex/tree/main/code
 | Theme | Shared palette `tui/theme.rs` (roles, diff +/-, code blocks) |
 | Composer | Multi-line input, **Ctrl+P/N** history (`tui/composer.rs`) |
 | Lifecycle | Busy spinner; **Esc / Ctrl+C** interrupt |
-| Slash | Local only (`tui/slash.rs`): `/help`, `/branch`, `/clear`, `/compact`, `/context`, `/copy`, `/cwd`, `/cd`, `/diff`, `/doctor`, `/editor`, `/export`, `/fork`, `/init`, `/model`, `/plan`, `/quiet`, `/quit`, `/reload`, `/resume`, `/rewind`, `/skills`, `/status`, `/theme`, `/todo`, `/trust`, `/undo` |
+| Slash | Local only (`tui/slash.rs`): `/help`, `/branch`, `/clear`, `/compact`, `/context`, `/copy`, `/cwd`, `/cd`, `/diff`, `/doctor`, `/editor`, `/export`, `/fork`, `/init`, `/memory`, `/model`, `/plan`, `/quiet`, `/quit`, `/reload`, `/resume`, `/rewind`, `/skills`, `/status`, `/theme`, `/todo`, `/trust`, `/undo` |
 
 Not in v0.1: Codex bottom-pane modals, side-by-side diff pane. Shell exec uses input-pane **y/n** approval when configured (`[shell].require_approval` or allowlist block); one prompt covers all `run_command` calls in a model step (`approval::resolve_shell_approvals`).
 

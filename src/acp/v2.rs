@@ -77,7 +77,7 @@ async fn send_usage_update(
 ) {
     let mut guard = agent.lock().await;
     guard.refresh_context_estimate();
-    let Some(window) = crate::config::model_context_window(guard.client.model()) else {
+    let Some(window) = crate::config::model_context_window(guard.context_window_model()) else {
         return;
     };
     let _ = send_update(
@@ -154,6 +154,13 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                 schema::AvailableCommandsUpdate::new(commands),
                             ),
                         );
+                    }
+                    let agent = {
+                        let sessions = state.sessions.lock().await;
+                        sessions.get(&session_id).map(|s| Arc::clone(&s.agent))
+                    };
+                    if let Some(agent) = agent {
+                        send_usage_update(&connection, &session_id, &agent).await;
                     }
                     send_update(
                         &connection,
@@ -246,6 +253,8 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                         );
                                         let guard = agent.lock().await;
                                         let _ = crate::session::save(&guard, &workdir);
+                                        drop(guard);
+                                        send_usage_update(&task_conn, &session_id, &agent).await;
                                         let _ = send_update(
                                             &task_conn,
                                             &session_id,

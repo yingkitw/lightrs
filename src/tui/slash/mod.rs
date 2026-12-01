@@ -26,12 +26,13 @@ const COMMANDS: &[(&str, &str)] = &[
     ("quit", "exit (same as q)"),
     ("status", "show model, path, and context"),
     ("model", "list/switch model — fetches /models per keyed provider"),
+    ("memory", "remember/search/delete project or global memories"),
     ("context", "context breakdown and token usage"),
     ("reload", "re-read config.toml [shell] policy"),
     ("trust", "trust this workdir's .lightrs/config.toml (persisted)"),
     ("quiet", "toggle per-step token sys lines"),
     ("skills", "list discovered agent skills"),
-    ("export", "write UI transcript to markdown in workdir"),
+    ("export", "write UI transcript as markdown/json/csv in workdir"),
     ("copy", "copy last reply (or last ``` fence with /copy code) to clipboard"),
     ("diff", "replay this session's file changes as expandable diff rows"),
     ("theme", "list or set TUI color theme (mocha, hc)"),
@@ -392,7 +393,7 @@ pub fn run_slash(line: &str, agent: &mut Agent, app: &mut App) -> SlashAction {
             } else {
                 Some(rest.as_str())
             };
-            match session::export_ui_markdown(agent, app.workdir(), rel) {
+            match session::export_ui(agent, app.workdir(), rel) {
                 Ok(path) => {
                     agent.push_system(format!(
                         "exported transcript → {}",
@@ -644,6 +645,19 @@ pub fn run_slash(line: &str, agent: &mut Agent, app: &mut App) -> SlashAction {
             ));
             SlashAction::Handled
         }
+        "memory" => {
+            let args = line.trim().strip_prefix("/memory").unwrap_or("").trim();
+            match memory_cmd(args, app.workdir()) {
+                Ok((text, mutated)) => {
+                    if mutated {
+                        agent.refresh_system_prompt();
+                    }
+                    agent.push_system(text);
+                }
+                Err(e) => agent.push_error(format!("memory failed: {e:#}")),
+            }
+            SlashAction::Handled
+        }
         "quit" | "exit" => SlashAction::Quit,
         other => {
             // Project commands from `.claude/commands/*.md` — rescan so a
@@ -659,6 +673,18 @@ pub fn run_slash(line: &str, agent: &mut Agent, app: &mut App) -> SlashAction {
             SlashAction::Handled
         }
     }
+}
+
+
+/// `/memory` — project store by default, `--global` for the user-wide store.
+/// Returns `(reply, mutated)`; mutations rebuild the system prompt so the next
+/// turn actually carries the memory.
+fn memory_cmd(args: &str, workdir: &Path) -> Result<(String, bool)> {
+    memory_cmd_for(args, workdir, &crate::paths::home_dir())
+}
+
+fn memory_cmd_for(args: &str, workdir: &Path, home: &Path) -> Result<(String, bool)> {
+    crate::memory::command(args, workdir, home)
 }
 
 /// Keep `agent.heal` in sync with the (possibly project-overlaid) `[shell]` config.
@@ -1301,4 +1327,37 @@ mod tests {
         assert!(last_ui_content(&agent).contains("provider:"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn memory_add_list_search_delete_in_temp_stores() {
+        let base = std::env::temp_dir().join(format!("lightrs-slash-memory-{}", std::process::id()));
+        let work = base.join("work");
+        let home = base.join("home");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+
+        let (added, mutated) = memory_cmd_for("add prefer small diffs", &work, &home).unwrap();
+        assert!(mutated);
+        assert!(added.contains("memory added (project)"), "{added}");
+        let (_, mutated) = memory_cmd_for("add --global use concise answers", &work, &home).unwrap();
+        assert!(mutated);
+
+        let (list, _) = memory_cmd_for("list", &work, &home).unwrap();
+        assert!(list.contains("[project]"), "{list}");
+        assert!(list.contains("prefer small diffs"), "{list}");
+        assert!(list.contains("[global]"), "{list}");
+        assert!(list.contains("use concise answers"), "{list}");
+
+        let (found, _) = memory_cmd_for("search concise", &work, &home).unwrap();
+        assert!(found.contains("use concise answers"), "{found}");
+        assert!(!found.contains("prefer small diffs"), "{found}");
+
+        let id = crate::memory::MemoryStore::project(&work).unwrap().entries()[0].id.clone();
+        let (deleted, mutated) = memory_cmd_for(&format!("delete {id}"), &work, &home).unwrap();
+        assert!(mutated);
+        assert!(deleted.contains("deleted (project)"), "{deleted}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }

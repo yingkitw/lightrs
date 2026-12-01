@@ -28,6 +28,11 @@ workdir = "."               # agent file/shell scope
 # kimi = "https://api.moonshot.cn/v1"      # Moonshot pay-as-you-go (China)
 # minimax = "https://api.minimaxi.com/v1"  # MiniMax CN (coding-plan keys)
 
+# Optional: Brave Search key for the web_search tool (env BRAVE_SEARCH_API_KEY
+# or BRAVE_API_KEY also work and take precedence)
+# [web]
+# brave_api_key = "..."
+
 # Optional: restrict and/or confirm run_command before execution
 # [shell]
 # allowlist = ["cargo ", "git ", "rustc ", "ls", "pwd"]  # empty = allow all prefixes

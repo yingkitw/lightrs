@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::chat::{ApiMessage, ChatRequest, TokenUsage, UiMessage, UiRole};
 use crate::provider::{ModelClient, is_interrupted};
-use crate::tools::{ShellPolicy, execute_tool, tool_schemas};
+use crate::tools::{ShellPolicy, command_for_approval, execute_tool, tool_schemas};
 use crate::tui::AgentEvent;
 
 use super::approval::{ShellGate, ask_user_outcome, resolve_shell_gate, spawn_agent_outcome};
@@ -276,7 +276,10 @@ impl Agent {
         if self.weak_active
             && calls
                 .iter()
-                .any(|c| WRITE_STEP_TOOLS.contains(&c.function.name.as_str()))
+                .any(|c| {
+                WRITE_STEP_TOOLS.contains(&c.function.name.as_str())
+                    || command_for_approval(&c.function.name, &c.function.arguments).is_some()
+            })
         {
             self.weak_active = false;
             self.push_system(format!(
@@ -390,12 +393,7 @@ impl Agent {
 
 /// `(command, needed_interactive_approval)` for `run_command` calls — audit context.
 fn shell_ctx(name: &str, args: &str, policy: &ShellPolicy) -> Option<(String, bool)> {
-    if name != "run_command" {
-        return None;
-    }
-    let cmd = serde_json::from_str::<crate::tools::RunCommandArgs>(args)
-        .map(|a| a.command)
-        .unwrap_or_default();
+    let cmd = crate::tools::command_for_approval(name, args)?;
     Some((cmd.clone(), policy.needs_interactive_approval(&cmd)))
 }
 
@@ -439,7 +437,9 @@ async fn execute_one_tool_shared(
     });
     agent.lock().await.start_tool_ui(name, args);
     let ctx = shell_ctx(name, args, shell_policy);
-    if agent.lock().await.read_only() && READ_ONLY_DENY.contains(&name) {
+    let read_only_denied = READ_ONLY_DENY.contains(&name)
+        && !(name == "background_task" && crate::tools::background_read_only_operation(args));
+    if agent.lock().await.read_only() && read_only_denied {
         let msg = "error: plan mode is on — file edits and shell commands are disabled (/plan to exit)";
         audit_denied(workdir, &ctx, ui_tx.is_none(), msg);
         on(ObserveEvent::ToolEnd { body: msg });
@@ -467,6 +467,7 @@ async fn execute_one_tool_shared(
         };
     let outcome = match name {
         "web_fetch" => crate::tools::web::run(workdir, args, Some(&cancel)).await,
+        "web_search" => crate::tools::web::run_search(args, Some(&cancel)).await,
         "ask_user" => ask_user_outcome(args, ui_tx, &cancel).await,
         "spawn_agent" => spawn_agent_outcome(agent, workdir, args, &cancel).await,
         "mcp_call" => crate::mcp::call_outcome(agent, args, &cancel).await,
@@ -529,6 +530,7 @@ const READ_ONLY_DENY: &[&str] = &[
     "patch_file",
     "multi_edit",
     "run_command",
+    "background_task",
     // MCP tools have unknown side effects — fail closed in plan mode.
     "mcp_call",
 ];

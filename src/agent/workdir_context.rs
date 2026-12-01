@@ -49,8 +49,14 @@ pub(crate) fn load_workdir_context_for(workdir: &Path, home: &Path) -> String {
             push_section(&mut sections, &rel, &workdir.join(&rel), true);
         }
     }
+    if let Some(memory) = crate::memory::project_context(workdir) {
+        sections.push(memory);
+    }
     for rel in GLOBAL_NAMES {
         push_section(&mut sections, &format!("~/{rel}"), &home.join(rel), false);
+    }
+    if let Some(memory) = crate::memory::global_context(home) {
+        sections.push(memory);
     }
     if sections.is_empty() {
         return String::new();
@@ -187,6 +193,33 @@ mod tests {
         assert!(proj < user && user < light, "project first, globals in order: {ctx}");
         assert!(ctx.contains("--- ~/.claude/CLAUDE.md ---"), "ctx: {ctx}");
         assert!(ctx.contains("--- ~/.config/lightrs/AGENTS.md ---"), "ctx: {ctx}");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn loads_project_and_global_memory_stores() {
+        let dir = std::env::temp_dir().join(format!("lightrs-wd-mem-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("lightrs-wd-mem-home-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(dir.join(".lightrs")).unwrap();
+        fs::create_dir_all(home.join(".config/lightrs")).unwrap();
+        fs::write(
+            dir.join(".lightrs/memory.json"),
+            r#"[{"id":"m1","content":"project remembers tests","tags":[],"created_unix_ms":1}]"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join(".config/lightrs/memory.json"),
+            r#"[{"id":"m2","content":"user prefers concise answers","tags":[],"created_unix_ms":1}]"#,
+        )
+        .unwrap();
+
+        let ctx = load_workdir_context_for(&dir, &home);
+        assert!(ctx.contains("project remembers tests"), "ctx: {ctx}");
+        assert!(ctx.contains("user prefers concise answers"), "ctx: {ctx}");
+        assert!(ctx.find("project remembers tests").unwrap() < ctx.find("user prefers concise answers").unwrap());
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&home);
     }

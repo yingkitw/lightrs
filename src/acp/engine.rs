@@ -130,14 +130,14 @@ pub async fn run_turn_v1(
 /// Current context estimate → ACP `usage_update` when the model's window is
 /// known. Unknown-model windows omit the update rather than inventing a size.
 pub fn usage_update(agent: &Agent) -> Option<SessionUpdate> {
-    let window = crate::config::model_context_window(agent.client.model())?;
+    let window = crate::config::model_context_window(agent.context_window_model())?;
     Some(SessionUpdate::UsageUpdate(UsageUpdate::new(
         u64::from(agent.estimated_context_tokens),
         u64::from(window),
     )))
 }
 
-async fn send_usage_update(
+pub(crate) async fn send_usage_update(
     connection: &ConnectionTo<Client>,
     session_id: &SessionId,
     agent: &Arc<tokio::sync::Mutex<Agent>>,
@@ -328,5 +328,16 @@ mod tests {
     fn usage_update_is_omitted_for_unknown_model_windows() {
         let agent = usage_agent("unknown-local-model");
         assert!(usage_update(&agent).is_none());
+    }
+
+    #[test]
+    fn usage_update_uses_the_active_weak_model_window() {
+        let mut agent = usage_agent("kimi-k2-0905-preview");
+        agent.weak_model = Some("moonshot-v1-32k".into());
+        agent.weak_active = true;
+        let Some(SessionUpdate::UsageUpdate(update)) = usage_update(&agent) else {
+            panic!("expected a usage update")
+        };
+        assert_eq!(update.size, 32_768);
     }
 }

@@ -299,6 +299,10 @@ impl Agent {
         Arc::clone(&self.ui_history)
     }
 
+    pub(crate) fn refresh_system_prompt(&mut self) {
+        self.ensure_system_prompt();
+    }
+
     fn ensure_system_prompt(&mut self) {
         let prompt = ApiMessage::system(system_prompt(
             &self.workdir,
@@ -384,11 +388,26 @@ impl Agent {
     }
 
     /// `/model` — swap the primary client mid-session; fallback/weak unchanged.
-    /// The header and context % read `client.model()` at render, so no other
-    /// state needs updating.
+    /// The header reads `client.model()` at render, so no other state needs
+    /// updating; context-window lookups use the active weak or primary model.
     pub fn set_client(&mut self, client: impl ModelClient + 'static) {
         self.client = Arc::new(client);
         self.refresh_context_estimate();
+    }
+
+    /// Model whose context window describes the next request. Weak routing
+    /// stays active across a read-only turn, so its window is the honest
+    /// denominator; once a write/exec step escalates, later requests use the
+    /// primary model. Fallback retries do not persist beyond the failed step.
+    #[cfg(feature = "acp")]
+    pub(crate) fn context_window_model(&self) -> &str {
+        if self.weak_active
+            && let Some(model) = &self.weak_model
+        {
+            model
+        } else {
+            self.client.model()
+        }
     }
 
     pub fn set_fallback_client(&mut self, client: Option<impl ModelClient + 'static>) {

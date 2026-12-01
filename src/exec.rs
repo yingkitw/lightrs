@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 use crate::agent::{Agent, ObserveEvent, TokenStats};
@@ -11,6 +11,10 @@ use crate::tools::ShellPolicy;
 /// Streaming-JSONL turn state. `exec --jsonl` carries the useful part of the
 /// Codex `exec --json` interface into lightrs: stable item ids, item lifecycle
 /// events, and end-of-turn usage — while leaving the lightrs tool model intact.
+/// `item.updated` carries only the new delta; `item.completed` carries the
+/// full item text, so long generations do not re-send quadratic snapshots.
+const JSONL_ARGS_MAX_CHARS: usize = 4_096;
+
 #[derive(Default)]
 struct JsonlEvents {
     assistant: String,
@@ -37,7 +41,7 @@ impl JsonlEvents {
                     "item": {
                         "id": "assistant-1",
                         "type": "agent_message",
-                        "text": self.assistant,
+                        "delta": text,
                     }
                 })]
             }
@@ -48,19 +52,21 @@ impl JsonlEvents {
                     "item": {
                         "id": "reasoning-1",
                         "type": "reasoning",
-                        "text": self.reasoning,
+                        "delta": text,
                     }
                 })]
             }
             ObserveEvent::ToolStart { name, arguments } => {
                 self.tool_index += 1;
+                let truncated = arguments.chars().count() > JSONL_ARGS_MAX_CHARS;
                 vec![json!({
                     "type": "item.started",
                     "item": {
                         "id": format!("tool-{}", self.tool_index),
                         "type": "tool_call",
                         "name": name,
-                        "arguments": arguments,
+                        "arguments": clip(arguments, JSONL_ARGS_MAX_CHARS),
+                        "arguments_truncated": truncated,
                         "status": "in_progress",
                     }
                 })]
@@ -147,15 +153,19 @@ pub async fn run_prompt(
     let workdir: Arc<Path> = Arc::from(cfg.workdir.as_path());
     let mut agent = Agent::from_config(&cfg, Arc::clone(&workdir));
     // `--output-schema` accepts a literal JSON schema or a path to a file.
+    // An existing but unreadable schema path is an error: silently treating
+    // the path string as the schema would hide a user mistake.
     let output_schema = output_schema
         .map(|s| {
             let p = std::path::Path::new(&s);
-            if p.is_file() {
-                std::fs::read_to_string(p).unwrap_or(s)
+            if p.exists() {
+                std::fs::read_to_string(p)
+                    .with_context(|| format!("failed to read output schema {}", p.display()))
             } else {
-                s
+                Ok(s)
             }
-        });
+        })
+        .transpose()?;
     if cfg.untrusted_project {
         eprintln!("note: .lightrs/config.toml skipped — dir untrusted (use --trust or /trust)");
     }
@@ -281,8 +291,8 @@ mod tests {
         let mut events = JsonlEvents::default();
         let first = events.observe(&ObserveEvent::AssistantDelta { text: "hel" });
         let second = events.observe(&ObserveEvent::AssistantDelta { text: "lo" });
-        assert_eq!(first[0]["item"]["text"], "hel");
-        assert_eq!(second[0]["item"]["text"], "hello");
+        assert_eq!(first[0]["item"]["delta"], "hel");
+        assert_eq!(second[0]["item"]["delta"], "lo");
         assert_eq!(second[0]["type"], "item.updated");
     }
 
@@ -297,6 +307,19 @@ mod tests {
         assert_eq!(started[0]["item"]["id"], "tool-1");
         assert_eq!(ended[0]["item"]["id"], "tool-1");
         assert_eq!(ended[0]["item"]["status"], "failed");
+    }
+
+    #[test]
+    fn jsonl_tool_arguments_are_capped_and_marked() {
+        let mut events = JsonlEvents::default();
+        let long = "x".repeat(JSONL_ARGS_MAX_CHARS + 10);
+        let started = events.observe(&ObserveEvent::ToolStart {
+            name: "write_file",
+            arguments: &long,
+        });
+        let args = started[0]["item"]["arguments"].as_str().unwrap();
+        assert_eq!(args.chars().count(), JSONL_ARGS_MAX_CHARS);
+        assert_eq!(started[0]["item"]["arguments_truncated"], true);
     }
 
     #[test]

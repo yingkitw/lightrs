@@ -1,4 +1,5 @@
 mod backup;
+mod background;
 mod calc;
 mod diff;
 mod edit_match;
@@ -23,6 +24,8 @@ mod outcome;
 mod schemas;
 
 pub use backup::restore_from_backup;
+pub use background::BackgroundCleanup;
+pub(crate) use background::{command_for_approval, read_only_operation as background_read_only_operation};
 pub use shell::RunCommandArgs;
 pub use shell_policy::ShellPolicy;
 
@@ -60,7 +63,7 @@ pub(crate) fn ensure_lightrs_dir(workdir: &Path) -> Option<PathBuf> {
     std::fs::create_dir_all(&dir).ok()?;
     let gi = dir.join(".gitignore");
     if !gi.exists() {
-        let _ = std::fs::write(&gi, "audit.log*\nbackups/\ntodos.json\n");
+        let _ = std::fs::write(&gi, "audit.log*\nbackups/\ntodos.json\nmemory.json\nbackground/\n");
     }
     Some(dir)
 }
@@ -149,6 +152,14 @@ fn execute_tool_raw(
             Ok(s) => ToolOutcome::ok(s),
             Err(e) => ToolOutcome::ok(format!("error: {e:#}")),
         },
+        "background_task" => {
+            match parse::<background::BackgroundArgs>(arguments)
+                .and_then(|a| background::run(workdir, a, shell_policy, bypass_shell_allowlist))
+            {
+                Ok(s) => ToolOutcome::ok(s),
+                Err(e) => ToolOutcome::ok(format!("error: {e:#}")),
+            }
+        }
         "run_command" => {
             match parse::<shell::RunCommandArgs>(arguments).and_then(|a| {
                 shell::run_command_session(workdir, a, shell_policy, bypass_shell_allowlist, cancel)

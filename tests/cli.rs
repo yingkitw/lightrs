@@ -421,3 +421,35 @@ fn exec_reports_provider_error_cleanly() {
     assert!(!stderr(&out).is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn exec_errors_when_schema_path_cannot_be_read() {
+    let home = tmp("schema-path");
+    let schema_dir = home.join("schema-dir");
+    std::fs::create_dir_all(&schema_dir).unwrap();
+    let out = run_isolated(
+        &home,
+        &[
+            "exec",
+            "-p",
+            "hi",
+            "--provider",
+            "kimi",
+            "--kimi-api-key",
+            "k",
+            "--model",
+            "m",
+            "--workdir",
+            home.to_str().unwrap(),
+            "--output-schema",
+            schema_dir.to_str().unwrap(),
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("failed to read output schema"),
+        "stderr: {}",
+        stderr(&out)
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
