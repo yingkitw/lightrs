@@ -15,8 +15,9 @@ name = "lightrs"
 path = "src/main.rs"
 
 [features]
-default = ["syntect"]
-# Same as pre-0.2 default binary (TUI + ACP + syntect): `cargo build --release --features full`
+# Default install is the editor-compatible binary: TUI + ACP v1/v2 + syntect.
+# lightdesktop probes `lightrs acp`; a TUI-only default install is a recurring footgun.
+default = ["full"]
 full = ["acp", "acp-v2", "syntect"]
 # Smallest TUI: `cargo build --release --no-default-features`
 acp = ["dep:agent-client-protocol"]

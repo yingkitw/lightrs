@@ -74,6 +74,19 @@ const SLASH: &[&str] = &[
 ];
 
 #[test]
+fn default_features_keep_acp_in_the_install() {
+    let cargo = read("Cargo.toml");
+    assert!(
+        cargo.contains("default = [\"full\"]"),
+        "plain `cargo install --path .` must keep ACP for lightdesktop"
+    );
+    assert!(
+        cargo.contains("full = [\"acp\", \"acp-v2\", \"syntect\"]"),
+        "full should remain the complete editor-compatible feature set"
+    );
+}
+
+#[test]
 fn architecture_paths_exist_and_are_documented() {
     let arch = read("ARCHITECTURE.md");
     for (rel, needle) in ARCHITECTURE_PATHS {

@@ -17,11 +17,11 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 
 ## Build features (2026-11-15)
 
-- **Default features**: `syntect` only (TUI + highlighting). ACP is opt-in: `--features full` or `acp,acp-v2`.
+- **Default features**: `full` (TUI + ACP v1/v2 + syntect). ACP must stay in the default install because lightdesktop probes the global `lightrs acp`; TUI-only custom builds use `--no-default-features [--features syntect]`.
 - `syntect` uses `regex-fancy` (pure Rust) instead of `regex-onig` to drop the `onig` native dependency.
 - `pulldown-cmark` and `clap` built with `default-features = false` where applicable.
 - `glob_file_search`: `tools/glob_pattern.rs` (`*`, `?`, `**`); no `glob` crate.
-- `cargo build --release --no-default-features` — no syntect (smallest TUI binary).
+- `cargo build --release --no-default-features` — no syntect/ACP (smallest TUI binary); add `--features syntect` for the TUI-only highlighted build.
 
 ## grep tool (2026-11-14)
 
@@ -406,7 +406,7 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 
 ## ACP coverage note (2026-11-16)
 
-- `cargo llvm-cov --summary-only` uses *default* features — `acp/*` is invisible until `--features acp` (and `acp-v2` for v2). Measure feature-gated code separately or `--all-features` totals get diluted by untestable `Stdio` wiring.
+- `cargo llvm-cov --summary-only` uses *default* features, which now include ACP; measure minimal builds separately when comparing no-default coverage. The `Stdio` wiring remains the intentionally untestable protocol-crate boundary.
 - ACP testable seam = the `Mutex<HashMap<SessionId, _>>` state machine (`AcpV1State`, `V2State`) — `#[tokio::test]` + fixture `AppConfig`; `make_agent` needs no network. The `Agent.v1().on_receive_request…connect_to(Stdio)` table is protocol-crate wiring — skip it, same class as the pty `run` loop.
 
 ## ACP capability exposure (2026-11-16)
@@ -620,7 +620,7 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 
 - **Steering needs a shared queue cell, not a new channel**: `app.queued` moved to `Arc<Mutex<VecDeque>>` — the TUI pushes, the turn loop drains. Reusing the existing queue avoids a second input path; `drain_steering` filters ` `/`/`!` lines (local dispatch stays after the run — a queued `/quit` must not become a model message).
 - **Branch-swap > pointer-rewind for flat histories**: pi's full session tree tracks parent links per entry; lightrs' flat `api_history`/`ui_history` only needs the *tails* — `split_off(cut)` detaches them into a `TurnBranch`, and restore swaps the current tail in exchange (the replaced tail becomes a branch — switching is reversible, no pointer bookkeeping). `#[serde(default)]` on the new `SessionFile` field keeps v1 files loading and old readers forward-compatible.
-- **New `AppConfig`/`SessionFile` fields break every struct literal** — including feature-gated ones (`src/acp/` only compiles under `--all-features`). `cargo test` with default features does NOT catch acp fixture drift; the full gate needs `cargo clippy --all-features --all-targets`.
+- **New `AppConfig`/`SessionFile` fields break every struct literal** — including feature-gated ones. `cargo test` now catches acp fixture drift because default features include ACP, but the full gate for every target remains `cargo clippy --all-features --all-targets`.
 - **Trust gates belong at the config seam, not the feature**: one `trusted_project_overlay(workdir, file, cli_trust)` helper shared by `AppConfig::load` and `reload_shell_from_file` — a second call site that forgets the gate would silently reopen it.
 - **Pass-through request fields stay verbatim**: `thinking` → `reasoning_effort` is copied unvalidated to the wire — provider dialect differences (GLM `thinking.type` vs OpenAI `reasoning_effort`) are the user's opt-in problem; validation would ossify the field set.
 - **`lightrs add` trusts the operator, bounds the payload**: explicit `add` of a URL is the same consent class as `git clone` — but the copy is bounded (depth 5, 8k entries, 200 files, 256 KiB/file, `.git` skipped) because repo content is still untrusted *data* even when the action is trusted. `GIT_TERMINAL_PROMPT=0` turns private-repo hangs into fast errors.

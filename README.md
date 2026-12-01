@@ -5,14 +5,14 @@ A minimal terminal coding agent inspired by pi / opencode. Single Rust binary, O
 ## Install
 
 ```bash
-# Terminal UI (default: TUI + syntect, no ACP) — ~4.2 MB binary
+# Full binary (default: TUI + ACP v1/v2 + syntect) — ~4.9 MB
 cargo install --path .
 
-# ACP server for Zed / JetBrains / lightdesktop
-cargo install --path . --features full
+# TUI + syntect without ACP — ~4.2 MB
+cargo install --path . --no-default-features --features syntect
 
 # Smallest TUI (~3.0 MB, plain code fences)
-cargo build --release --no-default-features
+cargo install --path . --no-default-features
 ```
 
 ## API keys
@@ -113,7 +113,7 @@ The agent can **read/write/patch files** (patch tolerates minor whitespace drift
 Run as an ACP **agent** on stdio for editors (Zed, JetBrains, etc.):
 
 ```bash
-# requires build with `--features full` (or `--features acp,acp-v2`)
+# included in the default install; minimal builds need `--features acp,acp-v2`
 lightrs acp --provider kimi
 lightrs acp --protocol v2   # draft ACP v2 session lifecycle
 ```
