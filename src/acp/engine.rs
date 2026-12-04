@@ -237,10 +237,6 @@ pub fn expand_slash_for_turn(text: &str, workdir: &Path, ui: &[crate::chat::UiMe
         .unwrap_or_else(|| text.to_string())
 }
 
-pub fn expand_slash(text: &str, workdir: &Path) -> String {
-    expand_slash_for_turn(text, workdir, &[])
-}
-
 pub(crate) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();

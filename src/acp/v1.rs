@@ -615,7 +615,7 @@ mod tests {
         std::fs::create_dir_all(dir.join(".claude/commands")).unwrap();
         std::fs::write(dir.join(".claude/commands/audit.md"), "Audit the diff.").unwrap();
         assert_eq!(
-            crate::acp::engine::expand_slash("/audit now", &dir),
+            crate::acp::engine::expand_slash_for_turn("/audit now", &dir, &[]),
             "Audit the diff.\n\nnow"
         );
         assert!(
@@ -624,12 +624,12 @@ mod tests {
             "built-in /review shadows project commands"
         );
         assert_eq!(
-            crate::acp::engine::expand_slash("/nope", &dir),
+            crate::acp::engine::expand_slash_for_turn("/nope", &dir, &[]),
             "/nope",
             "unknown commands pass through"
         );
         assert_eq!(
-            crate::acp::engine::expand_slash("plain text", &dir),
+            crate::acp::engine::expand_slash_for_turn("plain text", &dir, &[]),
             "plain text"
         );
         let _ = std::fs::remove_dir_all(&dir);
