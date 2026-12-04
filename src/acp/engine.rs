@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{
     ContentBlock, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionId,
-    SessionNotification, SessionUpdate, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, UsageUpdate,
+    SessionNotification, SessionUpdate, TextContent, ToolCall, ToolCallStatus, ToolKind,
+    ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
 use agent_client_protocol::{Client, v1::ConnectionTo};
 use anyhow::{Result, anyhow};
@@ -68,9 +68,7 @@ pub async fn run_turn_v1(
                         tool_index += 1;
                         let id = format!("lightrs-tool-{tool_index}");
                         let title = format!("{name} {}", truncate(arguments, 96));
-                        let call = ToolCall::new(id.clone(), title)
-                            .name(name)
-                            .status(ToolCallStatus::InProgress);
+                        let call = tool_call_start(id.clone(), name, arguments, title);
                         connection.send_notification(SessionNotification::new(
                             session_id.clone(),
                             SessionUpdate::ToolCall(call),
@@ -237,6 +235,36 @@ pub fn expand_slash_for_turn(text: &str, workdir: &Path, ui: &[crate::chat::UiMe
         .unwrap_or_else(|| text.to_string())
 }
 
+/// Map lightrs tool names to ACP `ToolKind` so clients can classify cards
+/// without parsing the title JSON.
+pub(crate) fn tool_kind_for_name(name: &str) -> ToolKind {
+    match name {
+        "read_file" | "grep" | "glob_file_search" | "list_dir" | "web_fetch" | "web_search"
+        | "mcp_call" | "lsp" | "calculate" => ToolKind::Read,
+        "write_file" | "patch_file" | "multi_edit" => ToolKind::Edit,
+        "run_command" | "background_task" | "spawn_agent" => ToolKind::Execute,
+        "todo_write" => ToolKind::Think,
+        "ask_user" => ToolKind::Fetch,
+        _ => ToolKind::Other,
+    }
+}
+
+pub(crate) fn parse_tool_arguments(arguments: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(arguments).ok()
+}
+
+/// In-progress `tool_call` notification with structured args when JSON parses.
+pub(crate) fn tool_call_start(id: String, name: &str, arguments: &str, title: String) -> ToolCall {
+    let mut call = ToolCall::new(id, title)
+        .name(name)
+        .status(ToolCallStatus::InProgress)
+        .kind(tool_kind_for_name(name));
+    if let Some(args) = parse_tool_arguments(arguments) {
+        call = call.raw_input(args);
+    }
+    call
+}
+
 pub(crate) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -271,6 +299,21 @@ mod tests {
         );
         let blocks = vec![ContentBlock::ResourceLink(link)];
         assert_eq!(prompt_text(&blocks).unwrap(), "[resource] file:///x.rs");
+    }
+
+    #[test]
+    fn tool_call_start_carries_kind_and_raw_input() {
+        let call = tool_call_start(
+            "t1".into(),
+            "run_command",
+            r#"{"command":"echo hi"}"#,
+            r#"run_command {"command":"echo hi"}"#.into(),
+        );
+        assert_eq!(call.kind, ToolKind::Execute);
+        let raw = call.raw_input.expect("parsed args");
+        assert_eq!(raw.get("command").and_then(|v| v.as_str()), Some("echo hi"));
+        assert_eq!(tool_kind_for_name("write_file"), ToolKind::Edit);
+        assert!(parse_tool_arguments("not json").is_none());
     }
 
     #[test]

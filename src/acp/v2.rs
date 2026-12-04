@@ -458,14 +458,20 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                                 "{name} {}",
                                                 crate::acp::engine::truncate(arguments, 96)
                                             );
-                                            schema::SessionUpdate::ToolCallUpdate(
-                                                schema::ToolCallUpdate::new(format!(
-                                                    "lightrs-tool-{tool_index}"
-                                                ))
-                                                .name(name)
-                                                .title(title)
-                                                .status(schema::ToolCallStatus::InProgress),
-                                            )
+                                            {
+                                                let mut update =
+                                                    schema::ToolCallUpdate::new(format!(
+                                                        "lightrs-tool-{tool_index}"
+                                                    ))
+                                                    .name(name)
+                                                    .title(title)
+                                                    .status(schema::ToolCallStatus::InProgress)
+                                                    .kind(tool_kind_v2(name));
+                                                if let Some(args) = crate::acp::engine::parse_tool_arguments(arguments) {
+                                                    update = update.raw_input(args);
+                                                }
+                                                schema::SessionUpdate::ToolCallUpdate(update)
+                                            }
                                         }
                                         ObserveEvent::ToolEnd { body } => {
                                             let status =
@@ -601,6 +607,19 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
         )
         .connect_to(Stdio::new())
         .await
+}
+
+/// v2 `ToolKind` mirrors [`crate::acp::engine::tool_kind_for_name`] (separate types).
+fn tool_kind_v2(name: &str) -> schema::ToolKind {
+    match name {
+        "read_file" | "grep" | "glob_file_search" | "list_dir" | "web_fetch" | "web_search"
+        | "mcp_call" | "lsp" | "calculate" => schema::ToolKind::Read,
+        "write_file" | "patch_file" | "multi_edit" => schema::ToolKind::Edit,
+        "run_command" | "background_task" | "spawn_agent" => schema::ToolKind::Execute,
+        "todo_write" => schema::ToolKind::Think,
+        "ask_user" => schema::ToolKind::Fetch,
+        _ => schema::ToolKind::Other,
+    }
 }
 
 #[cfg(test)]
