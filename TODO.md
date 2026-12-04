@@ -175,21 +175,19 @@
 
 - [x] MCP import documented (stored `mcp.json`; no in-process server in v0.1)
 
-## Scorecard (2026-12-04, rev 4)
+## Scorecard (2026-12-04, rev 5)
 
 | Dimension | Score | Note |
 |-----------|-------|------|
-| Correctness & coverage | 5 | `formalmethods` verify suite + `bwrap_argv_shape` on all OSes + `bwrap_actually_confines` on Linux when `bwrap` present; seatbelt live test on macOS |
-| Agent reliability | 5 | Step cap, interrupt→pgkill, heal loop, fallback + weak-model routing, cancel propagates to sub-agents/MCP/LSP; child agents get fresh cwd cell |
-| UX (TUI) | 5 | `!cmd` side-channel, `/init`, `/doctor`, session cwd persistence; OpenCode signals + mermaid ASCII panels (doc fences drift-guarded) |
-| Maintainability | 5 | `slash.rs` (1390 lines, ~2× next file) split → `slash/{mod,model}.rs` along the `/model` domain seam; `agent/context/` module; audit pass removed dead methods + one-use traits |
-| Docs alignment | 5 | `docs_sync` 8/8 extended (slash path, mermaid fences, mcp/lsp rows); ARCHITECTURE.md UML diagrams verified renderable in-app |
-| Footprint | 5 | `opt-level=z`+`panic=abort` → 4.2M default / 3.0M minimal / 4.9M full (−46%); zero deps added by MCP/LSP/sandbox (`git diff Cargo.lock` empty) |
-| Token efficiency | 5 | Wire window + stored compact + weak-model routing; system prompt stays terse — all feature lines conditional (roots/mcp/plan only when configured), ~65-line prompt builder |
+| Correctness & coverage | 5 | 532 lib tests + `verify::` (incl. MCP `filter_tools`/`format_tool_list` proofs); `acp_e2e` 3/3 (v1 load, v2 resume + persist-on-prompt fix); Linux bwrap live when present |
+| Agent reliability | 5 | `/review` one-shot plan mode; 15 carried ACP built-ins; v2 `session/resume` + `replay_complete` parity with v1 load |
+| UX (TUI) | 5 | `/review` inlines session diffs; existing `/diff`, `/init`, plan mode, OpenCode signals |
+| Maintainability | 5 | Single `expand_slash_for_turn` seam (no dead `expand_slash` wrapper); shared v2 `advertise_commands` |
+| Docs alignment | 5 | SPEC/README/ARCHITECTURE + `docs_sync` slash list; lightdesktop README builtin drift test |
+| Footprint | 5 | Unchanged release sizes; no new runtime deps |
+| Token efficiency | 5 | MCP list cap + on-demand `schema:true`; conditional system prompt |
 
-**Weakest next:** brainstorm cleared; Linux bwrap argv + optional live confinement test shipped (2026-12-04). Next audit axis: sandbox escalation (codex-style re-run outside confinement) — deliberate non-goal unless user requests.
-
-**Weakest next:** all brainstorm candidates below are incremental polish, not load-bearing — pick by user pull.
+**Weakest next:** brainstorm items are incremental (background sub-agents, timeout→background, sandbox escalation) — deliberate non-goals unless requested. Next loop axis: lightdesktop v2 resume path when users set `light_args` to `--protocol v2`.
 
 ## Brainstorm (unprioritized)
 
