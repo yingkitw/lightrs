@@ -187,7 +187,21 @@
 | Footprint | 5 | Unchanged release sizes; no new runtime deps |
 | Token efficiency | 5 | MCP list cap + on-demand `schema:true`; conditional system prompt |
 
-**Weakest next:** brainstorm items are incremental (background sub-agents, timeout→background, sandbox escalation) — deliberate non-goals unless requested. Next loop axis: lightdesktop v2 resume path when users set `light_args` to `--protocol v2`.
+**Weakest next:** brainstorm items are incremental (background sub-agents, timeout→background, sandbox escalation) — deliberate non-goals unless requested.
+
+## Scorecard (2026-12-04, rev 6)
+
+| Dimension | Score | Note |
+|-----------|-------|------|
+| Correctness & coverage | 5 | Unchanged; desktop pins v1/v2 smoke (`smoke_builtin` v2 resume) |
+| Agent reliability | 5 | `tool_call` `kind` + `raw_input` on wire; v2 handshake documented in MEMORY |
+| UX (TUI) | 5 | Unchanged |
+| Maintainability | 5 | Unchanged |
+| Docs alignment | 5 | MEMORY ↔ lightdesktop v2 `initialize` (`info`/`capabilities`); plan cap on v1 init in GUI |
+| Footprint | 5 | Unchanged |
+| Token efficiency | 5 | Unchanged |
+
+**Weakest next:** same non-goals unless requested; desktop charter closes v2 resume/initialize/smoke loop (2026-12-04).
 
 ## Brainstorm (unprioritized)
 
