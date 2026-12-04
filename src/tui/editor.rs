@@ -52,7 +52,13 @@ pub fn compose_into_input(
 /// Run `editor` (a command line like `vim` or `code --wait`) on a fresh temp
 /// file and return the file contents after it exits. Non-zero exit is an error.
 fn run_editor_on_tempfile(editor: &str) -> Result<String> {
-    let path = std::env::temp_dir().join(format!("lightrs-prompt-{}.md", std::process::id()));
+    static PROMPT_FILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = PROMPT_FILE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "lightrs-prompt-{}-{}.md",
+        std::process::id(),
+        seq
+    ));
     std::fs::write(&path, "").with_context(|| format!("write {}", path.display()))?;
 
     let mut parts = editor.split_whitespace();
@@ -104,11 +110,22 @@ mod tests {
 
     #[test]
     fn tempfile_removed_on_editor_spawn_error() {
-        let path = std::env::temp_dir()
-            .join(format!("lightrs-prompt-{}.md", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        let prefix = format!("lightrs-prompt-{}-", std::process::id());
+        let count_prompt_temps = || {
+            std::fs::read_dir(std::env::temp_dir())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                .count()
+        };
+        let before = count_prompt_temps();
         let _ = run_editor_on_tempfile("/nonexistent-lightrs-editor-xyz");
-        assert!(!path.exists(), "tempfile leaked after spawn error");
+        assert_eq!(
+            count_prompt_temps(),
+            before,
+            "tempfile leaked after spawn error"
+        );
     }
 
     #[test]

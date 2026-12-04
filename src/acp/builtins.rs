@@ -50,6 +50,11 @@ pub const BUILTINS: &[Builtin] = &[
     },
     builtin("memory", "remember/search/delete project or global memories"),
     builtin("model", "show or switch the model (/model [name|provider [name]])"),
+    Builtin {
+        name: "review",
+        description: "read-only review of session file changes (one plan-mode turn)",
+        prompt: true,
+    },
     builtin("skills", "list installed skills ($id to invoke)"),
     builtin("status", "session + context summary"),
     builtin("todo", "dump the session todo list"),
@@ -353,6 +358,7 @@ mod tests {
         assert_eq!(args, "two  args");
         assert!(dispatch("plain").is_none());
         assert!(dispatch("/init").is_none(), "/init is prompt expansion");
+        assert!(dispatch("/review").is_none(), "/review is prompt expansion");
         assert!(dispatch("/unknown").is_none(), "unknowns pass through to the model");
         assert!(dispatch("/editor").is_none(), "TUI-only commands stay local");
         assert!(dispatch("/export").is_none(), "TUI-only commands stay local");

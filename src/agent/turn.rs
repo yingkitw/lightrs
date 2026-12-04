@@ -93,6 +93,20 @@ impl Agent {
     pub async fn run_user_turn_shared(
         agent: Arc<tokio::sync::Mutex<Self>>,
         user_text: String,
+        on: impl FnMut(ObserveEvent<'_>) + Send,
+        cancel: watch::Receiver<bool>,
+        ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
+        steer: Option<&Arc<std::sync::Mutex<std::collections::VecDeque<String>>>>,
+    ) -> Result<String> {
+        let out = Self::run_user_turn_shared_inner(agent.clone(), user_text, on, cancel, ui_tx, steer)
+            .await;
+        agent.lock().await.finish_read_only_turn();
+        out
+    }
+
+    async fn run_user_turn_shared_inner(
+        agent: Arc<tokio::sync::Mutex<Self>>,
+        user_text: String,
         mut on: impl FnMut(ObserveEvent<'_>) + Send,
         cancel: watch::Receiver<bool>,
         ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,

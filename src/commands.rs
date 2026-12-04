@@ -7,6 +7,8 @@
 
 use std::path::Path;
 
+use crate::chat::UiMessage;
+
 /// One project command discovered under `.claude/commands/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashDef {
@@ -52,6 +54,39 @@ fn scan_dir(dir: &Path) -> Vec<SlashDef> {
 /// AGENTS.md with its normal write tools (approval/deny rules apply).
 /// Shared by the TUI and the ACP prompt-expansion seam (a carried built-in).
 pub const INIT_PROMPT: &str = "Analyze this project — read the manifest and README, skim the module layout — then write a concise AGENTS.md in the repo root. Include: project overview, structure map, build/test/lint commands, code conventions, and known pitfalls. If AGENTS.md already exists, read it first and improve it rather than overwriting blindly.";
+
+/// `/review` — read-only model pass over session write diffs (plan mode for one turn).
+pub const REVIEW_PROMPT: &str = "Review the code changes made in this session (diffs below when present). Focus on correctness, security, and maintainability. Use read-only tools (`read_file`, `grep`, `list_dir`, `glob_file_search`, `lsp`, `web_fetch`) as needed. Do not write files, patch, run shell commands, call MCP tools, or spawn sub-agents — review only. Reply with findings grouped by severity.";
+
+const REVIEW_DIFF_MAX: usize = 24 * 1024;
+
+/// Build the `/review` prompt: canned instructions + optional focus args + stored session diffs.
+pub fn format_review_prompt(ui: &[UiMessage], extra_args: &str) -> String {
+    let mut out = REVIEW_PROMPT.to_string();
+    if !extra_args.is_empty() {
+        out.push_str("\n\nFocus: ");
+        out.push_str(extra_args);
+    }
+    let diffs = crate::session::collect_file_diffs(ui);
+    if diffs.is_empty() {
+        out.push_str(
+            "\n\n(no file diffs recorded this session — read paths the user named, or ask what to review)",
+        );
+        return out;
+    }
+    out.push_str("\n\n## Session diffs\n");
+    let mut bytes = 0usize;
+    for d in diffs {
+        let block = format!("\n### {}\n```diff\n{}\n```\n", d.path, d.unified);
+        if bytes + block.len() > REVIEW_DIFF_MAX && bytes > 0 {
+            out.push_str("\n… (diff output truncated — use `/diff` in the TUI or read_file)\n");
+            break;
+        }
+        bytes += block.len();
+        out.push_str(&block);
+    }
+    out
+}
 
 fn parse(path: &Path) -> std::io::Result<SlashDef> {
     let text = crate::tools::read_to_string_capped(path, 64 * 1024).ok_or_else(|| {
@@ -169,10 +204,35 @@ mod tests {
     fn expand_appends_args() {
         let def = SlashDef {
             name: "x".into(),
-            description: String::new(),
             body: "Do it".into(),
+            description: String::new(),
         };
         assert_eq!(expand(&def, ""), "Do it");
         assert_eq!(expand(&def, "src/main.rs"), "Do it\n\nsrc/main.rs");
+    }
+
+    #[test]
+    fn format_review_prompt_includes_diffs_and_focus() {
+        use crate::chat::{FileDiffUi, UiRole};
+
+        let ui = vec![
+            UiMessage::with_role(UiRole::User, "go"),
+            UiMessage::tool_result(
+                "patch_file",
+                "a.rs",
+                "ok",
+                Some(FileDiffUi {
+                    path: "a.rs".into(),
+                    unified: "+fn main() {}".into(),
+                    lines_added: 1,
+                    lines_removed: 0,
+                    is_new_file: false,
+                }),
+            ),
+        ];
+        let p = format_review_prompt(&ui, "auth module");
+        assert!(p.contains("Focus: auth module"));
+        assert!(p.contains("### a.rs"));
+        assert!(p.contains("+fn main()"));
     }
 }

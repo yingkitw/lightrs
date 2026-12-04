@@ -47,7 +47,5 @@ tokio = { version = "1", default-features = false, features = ["macros", "rt-mul
 toml = "1"
 
 [dev-dependencies]
+formalmethods = "0.2"
 proptest = "1"
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

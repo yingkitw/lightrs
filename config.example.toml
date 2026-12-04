@@ -61,9 +61,12 @@ workdir = "."               # agent file/shell scope
 # extra_read_dirs = ["~/libs", "/opt/reference"]
 
 # Optional: stdio MCP servers — spawned lazily on first `mcp_call` (newline
-# JSON-RPC; omit `tool` in mcp_call args to list a server's tools first).
+# JSON-RPC; omit `tool` to list tools compactly; `schema: true` with `tool`
+# fetches one tool's inputSchema).
 # [mcp.filesystem]
 # command = "npx -y @modelcontextprotocol/server-filesystem /tmp"
+# enabled_tools = ["read_file", "write_file"]  # optional allow-list
+# disabled_tools = ["dangerous_tool"]          # optional deny-list
 
 # Optional: stdio language servers — spawned lazily on first `lsp` call.
 # `extensions` routes a file to this server (the model passes only a path).

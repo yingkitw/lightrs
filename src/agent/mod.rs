@@ -92,6 +92,8 @@ pub struct Agent {
     pub(crate) format_cmd: Option<String>,
     /// Plan/read-only mode — write/exec tools denied at the tool gate.
     pub(crate) read_only: bool,
+    /// When set, [`Self::finish_read_only_turn`] restores plan mode after a one-shot `/review`.
+    pub(crate) read_only_turn_restore: Option<bool>,
     /// Sub-agent depth — `spawn_agent` children get depth+1; depth ≥1 cannot spawn.
     pub(crate) depth: u8,
     /// Lazy MCP servers (`[mcp.<name>]`); behind its own mutex so the agent
@@ -160,6 +162,7 @@ impl Agent {
             heal: None,
             format_cmd: None,
             read_only: false,
+            read_only_turn_restore: None,
             depth: 0,
             mcp: None,
             lsp: None,
@@ -447,6 +450,24 @@ impl Agent {
 
     pub fn read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// One-shot plan mode for `/review` — restores prior mode when the turn ends.
+    pub(crate) fn arm_read_only_turn(&mut self) {
+        if self.read_only_turn_restore.is_some() {
+            return;
+        }
+        let prev = self.read_only;
+        if !prev {
+            self.set_read_only(true);
+        }
+        self.read_only_turn_restore = Some(prev);
+    }
+
+    pub(crate) fn finish_read_only_turn(&mut self) {
+        if let Some(prev) = self.read_only_turn_restore.take() {
+            self.set_read_only(prev);
+        }
     }
 
     pub fn set_shell_policy(&mut self, policy: ShellPolicy) {
@@ -829,5 +850,22 @@ mod streaming_tests {
             "new"
         );
         assert_eq!(agent.branches().len(), 1);
+    }
+
+    #[test]
+    fn read_only_turn_restores_prior_mode() {
+        let client = LlmClient::new("http://127.0.0.1".into(), "k".into(), "m".into());
+        let mut agent = Agent::new(client, Arc::from(Path::new(".")), ShellPolicy::default());
+        assert!(!agent.read_only());
+        agent.arm_read_only_turn();
+        assert!(agent.read_only());
+        agent.finish_read_only_turn();
+        assert!(!agent.read_only());
+
+        agent.set_read_only(true);
+        agent.arm_read_only_turn();
+        assert!(agent.read_only());
+        agent.finish_read_only_turn();
+        assert!(agent.read_only(), "stays in plan mode when already on");
     }
 }

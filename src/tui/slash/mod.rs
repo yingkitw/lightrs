@@ -45,11 +45,12 @@ const COMMANDS: &[(&str, &str)] = &[
     ("resume", "list sessions or restore one (/resume <n|name>)"),
     ("doctor", "run local environment checks"),
     ("init", "draft AGENTS.md for this project"),
+    ("review", "read-only review of session file changes (one plan-mode turn)"),
 ];
 
 /// `/init` — canned prompt, defined in `crate::commands` so the TUI and
 /// the ACP prompt-expansion seam share one source of truth.
-use crate::commands::INIT_PROMPT;
+use crate::commands::{INIT_PROMPT, format_review_prompt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashAction {
@@ -58,6 +59,8 @@ pub enum SlashAction {
     Editor,
     /// A `.claude/commands/*.md` command expanded to a model prompt.
     Prompt(String),
+    /// Like [`Prompt`], but the turn runs in one-shot plan mode (`/review`).
+    ReadOnlyPrompt(String),
     Quit,
 }
 
@@ -587,6 +590,11 @@ pub fn run_slash(line: &str, agent: &mut Agent, app: &mut App) -> SlashAction {
             SlashAction::Handled
         }
         "init" => SlashAction::Prompt(INIT_PROMPT.into()),
+        "review" => {
+            let args = line.trim().strip_prefix("/review").unwrap_or("").trim();
+            let prompt = format_review_prompt(&agent.ui_messages(), args);
+            SlashAction::ReadOnlyPrompt(prompt)
+        }
         "diff" => {
             let diffs = crate::session::collect_file_diffs(&agent.ui_messages());
             if diffs.is_empty() {
@@ -780,7 +788,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lightrs-slash-{}", std::process::id()));
         let cmd_dir = dir.join(".claude/commands");
         std::fs::create_dir_all(&cmd_dir).unwrap();
-        std::fs::write(cmd_dir.join("review.md"), "Review the diff.").unwrap();
+        std::fs::write(cmd_dir.join("audit.md"), "Audit the diff.").unwrap();
 
         let mut app = App::new(AppConfig {
                                    model: "m".into(),
@@ -794,12 +802,24 @@ mod tests {
             ShellPolicy::default(),
         );
 
-        let action = run_slash("/review src/lib.rs", &mut agent, &mut app);
+        let action = run_slash("/audit src/lib.rs", &mut agent, &mut app);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             action,
-            SlashAction::Prompt("Review the diff.\n\nsrc/lib.rs".into())
+            SlashAction::Prompt("Audit the diff.\n\nsrc/lib.rs".into())
         );
+    }
+
+    #[test]
+    fn review_expands_read_only_prompt() {
+        let (dir, mut app, mut agent) = fixture::build("review");
+        let action = run_slash("/review security", &mut agent, &mut app);
+        let _ = std::fs::remove_dir_all(&dir);
+        let SlashAction::ReadOnlyPrompt(p) = action else {
+            panic!("expected ReadOnlyPrompt");
+        };
+        assert!(p.contains("Focus: security"));
+        assert!(p.contains("Review the code changes"));
     }
 
     #[test]

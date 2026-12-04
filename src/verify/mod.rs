@@ -1,11 +1,10 @@
-//! Formal verification harness: bounded model checking (Kani) + property tests (proptest).
+//! Formal verification harness: `formalmethods` bounded proofs + proptest.
 //!
 //! Security- and UX-critical pure functions are checked here against documented
-//! invariants. Run `cargo test verify` for properties; `cargo kani` for proofs
-//! (see `docs/verify.md`).
+//! invariants. Run `cargo test verify` (see `docs/verify.md`).
 
-#[cfg(kani)]
-mod kani_proofs;
+#[cfg(test)]
+mod formal_proofs;
 
 #[cfg(test)]
 mod properties;

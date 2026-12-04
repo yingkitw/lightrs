@@ -39,7 +39,7 @@ pub(crate) fn system_prompt(
     }
     if !mcp_names.is_empty() {
         text.push_str(&format!(
-            " MCP servers configured: {} — call mcp_call with one of these server names (omit `tool` to list its tools).",
+            " MCP servers configured: {} — mcp_call: omit `tool` to list tools (compact); `schema: true` with `tool` for inputSchema.",
             mcp_names.join(", ")
         ));
     }

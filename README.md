@@ -118,7 +118,7 @@ lightrs acp --provider kimi
 lightrs acp --protocol v2   # draft ACP v2 session lifecycle
 ```
 
-Wire the binary in your client’s agent settings (command + same env vars as the TUI). Logs go to **stderr**; **stdout** is JSON-RPC only. Clients get the same `/` surface as the TUI minus terminal-only commands: the agent advertises its built-ins (`/clear /compact /context /cwd /diff /doctor /fork /init /memory /model /skills /status /todo /undo`) plus `.claude/commands` files in an `available_commands_update` right after `session/new` — handled ones run agent-side with no model turn, `/init` expands into a turn, and built-ins shadow same-name project files.
+Wire the binary in your client’s agent settings (command + same env vars as the TUI). Logs go to **stderr**; **stdout** is JSON-RPC only. Clients get the same `/` surface as the TUI minus terminal-only commands: the agent advertises its built-ins (`/clear /compact /context /cwd /diff /doctor /fork /init /memory /model /review /skills /status /todo /undo`) plus `.claude/commands` files in an `available_commands_update` right after `session/new` — handled ones run agent-side with no model turn, `/init` and `/review` expand into a turn (`/review` is one-shot plan mode with session diffs inlined), and built-ins shadow same-name project files.
 
 ### Import from OpenCode
 
@@ -142,7 +142,12 @@ At runtime, lightrs **discovers skills** from that tree plus `~/.cursor/skills`,
 - Tokio agent worker + sync TUI thread; per-project session JSON under `~/.config/lightrs/sessions/` (user/agent/tool turns; ephemeral `[sys]` omitted)
 - Main crates: `ratatui`, `reqwest`, `pulldown-cmark`, `syntect`, `similar` (write diffs)
 
+### Formal verification
+
+Security-critical pure helpers (truncation, terminal sanitizers, metadata SSRF deny-list, secret redaction shape) are checked with **`formalmethods`** bounded proofs and **proptest** — `cargo test verify::`. Invariants and commands: [`docs/verify.md`](docs/verify.md).
+
 See `ARCHITECTURE.md`, `SPEC.md`, and `TODO.md`.
+
 ## Competitive landscape
 
 Compared 2026-11-16 against Claude Code, Codex CLI, OpenCode, and pi — ✅ shipped · ◐ partial · — absent · ⛔ deliberate non-goal (SPEC.md).

@@ -207,12 +207,13 @@ pub fn tool_schemas() -> Vec<serde_json::Value> {
             "type": "function",
             "function": {
                 "name": "mcp_call",
-                "description": "Call a tool on a configured MCP server ([mcp.<name>] in config). Omit `tool` to list the server's tools first.",
+                "description": "Call a tool on a configured MCP server ([mcp.<name>] in config). Omit `tool` to list tools (compact — no schemas). Set `schema: true` with `tool` to fetch inputSchema.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "server": { "type": "string", "description": "Server name from config" },
                         "tool": { "type": "string", "description": "Tool name; omit to list available tools" },
+                        "schema": { "type": "boolean", "description": "When true with `tool`, return inputSchema instead of calling" },
                         "arguments": { "type": "object", "description": "Tool arguments (JSON object)" }
                     },
                     "required": ["server"]

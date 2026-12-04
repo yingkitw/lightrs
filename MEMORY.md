@@ -34,9 +34,9 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 
 ## Formal verification (2026-11-28)
 
-- **`src/verify/`** — Kani proofs (`#[cfg(kani)]`, `cargo kani`) on pure helpers: `truncate_bytes`, `escape_controls`, `strip_ansi`, `metadata_host_denied`, redact shape; **proptest** (`cargo test verify::`) for the same plus tempdir path sandbox.
-- **`docs/verify.md`** — invariant list and commands. `Cargo.toml` declares `check-cfg` for `cfg(kani)`; `proptest` is dev-only.
-- Path I/O stays in proptest + existing `config` unit tests — Kani cannot model `canonicalize` soundly.
+- **`src/verify/`** — `formalmethods` bounded proofs (`proof::verify` in `formal_proofs.rs`, `formalmethods` dev-dep) on pure helpers: `truncate_bytes`, `escape_controls`, `strip_ansi`, redact shape; MCP `filter_tools` / `format_tool_list`; **proptest** (`cargo test verify::`) for the same plus tempdir path sandbox.
+- **`docs/verify.md`** — invariant list and commands; `proptest` + `formalmethods` are dev-only.
+- Path I/O stays in proptest + existing `config` unit tests — proof harnesses do not model `canonicalize` soundly.
 
 ## Tools & security
 
@@ -401,6 +401,8 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 ## Coverage pass 7 findings (2026-11-16)
 
 - **`$EDITOR`-bound code: extract the spawn from the terminal suspend**: `run_editor_on_tempfile(editor)` takes the command *string*, not `std::env::var("EDITOR")` — unit-testable with a real executable fixture script (temp `.sh` + `chmod 0o755`; lightrs appends the temp path as last arg so `$1`/`$2` indexing exercises arg forwarding). Terminal suspend/resume stays in the pty-bound caller. `tui/editor.rs` 0→73%.
+- **Parallel lib tests need unique temp paths per call**: `lightrs-prompt-{pid}.md` made `editor_*` tests flake under `cargo test` — use `{pid}-{AtomicU64}` per `run_editor_on_tempfile` invocation; leak test compares before/after counts of matching temps, not a single fixed path.
+- **Timeout/group-kill tests must not race the grandchild**: `(sleep 1; touch) & sleep 30` with `timeout_secs: 1` lets the background touch win at t=1 — use a grandchild sleep well past the post-timeout probe window (e.g. `sleep 30` before `touch`).
 - **`split_whitespace` can't parse quoted `EDITOR` args** (`EDITOR='sh -c "echo x"'` splits inside the quotes) — acceptable for `code --wait`/`vim`; use a path-only script in tests.
 - Fake-tool detection fixtures: `~/.pi/agent/settings.json` (any file = installed), `~/.cursor/mcp.json` (parsed as mcp_json), `~/.aider.conf.yml` (`model:` line = profile) — one `migrate --dry-run` asserts all names in the report. `detect.rs` →86%.
 
@@ -517,6 +519,9 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 - **`.into()` into `impl Into<String>` params is ambiguous** (E0283): `ToolOutcome::ok("...".into())` fails to infer — pass the `&str` directly.
 - **Fake protocol servers for e2e tests**: a `while read`-loop `sh` script emulates MCP (newline JSON); for LSP framing, `dd bs=1 count=$len` reads the exact body (POSIX `read` is byte-wise on pipes so buffered over-read isn't a problem; `head -c` WOULD over-read). Echo the request `id` back via `sed`.
 - **Deny-by-default for unknown side effects**: `mcp_call` is in `READ_ONLY_DENY` — an MCP tool might write; `lsp` is navigation-only and allowed; `spawn_agent` is allowed but forced read-only.
+- **MCP tool catalogs are on-demand, not inlined** (2026-12-04): `list_tools` caps output (12 KiB, 96-char desc) and omits schemas; `mcp_call` with `schema: true` returns one `inputSchema`. Config `enabled_tools` / `disabled_tools` filters after `tools/list`.
+- **ACP `loadSession` must match `session/load`** (2026-12-04): v1 `initialize` sets `AgentCapabilities::load_session(true)` — lightdesktop and other clients can resume without guessing.
+- **ACP v2 resume** (2026-12-04): `session/resume` loads the same per-workdir `SessionFile` as v1 `session/load`; `replayFrom: {type:"start"}` replays user/agent/thought rows as v2 chunks then `replay_complete`. No separate capability flag — clients try it like v1 load.
 - **Model can't guess config names**: `[mcp.<name>]` server names are injected into `system_prompt` (param `mcp_names`) — the schema description alone doesn't tell the model which servers exist. `lsp` avoids this entirely by resolving lang from the file extension.
 - **`join` is not a safe validation fallback**: `Path::join` with an *absolute* argument returns it verbatim — `unwrap_or_else(|_| workdir.join(p))` after a failed `validate_work_path` silently escapes the sandbox (`../` and `/abs` both). Propagate the error. The `lsp` tool had this; sweep for the pattern when adding path-taking tools.
 - **Dead external processes must leave the registry**: a failed RPC means the child is gone — keeping it in the servers map makes `ensure` return a zombie forever. Drop on error, respawn on next call (both managers now do this; MCP initially didn't).
@@ -574,7 +579,7 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 ## Doctor live probe (2026-11-18)
 
 - **Presence checks lie for sandbox backends**: `bwrap` on PATH fails on Debian's `kernel.unprivileged_userns_clone=0` — the #1 Linux sandbox failure is a *runtime* denial, not a missing binary. `probe_backend` spawns `true` inside the actual confinement (seatbelt profile / bwrap argv) — a ~10-line check that catches the real failure class.
-- **Write-blind code gets static-verified, not hoped-for**: the bwrap argv was written on macOS untested; order review (`--ro-bind / /` then `--bind wd`) + flag coverage vs seatbelt (`--dev`≈file-write-data /dev, `--unshare-net`≈network=false, `--die-with-parent`≈our spawn model) confirmed it correct without a Linux box.
+- **Write-blind code gets static-verified, not hoped-for**: `bwrap_argv` is extracted for `wrap_spawn`; `sandbox.rs::bwrap_argv_shape` pins ro-bind/bind order and flag coverage on every OS; `bwrap_actually_confines` mirrors the seatbelt live test on Linux when `bwrap` is on PATH.
 
 ## web_fetch SSRF guard (2026-11-18)
 
@@ -639,7 +644,7 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 - **No-model-turn commands need an explicit early path per dialect**: v1 responds `PromptResponse(EndTurn)` with one `send_chunk` before the cancel-token arming; v2 responds `PromptResponse(messageId)` *immediately*, so the built-in branch must emit the message chunk **and** the trailing `StateUpdate(Idle, stopReason)` itself — the shared turn tail never runs. A built-in that skips the tail without sending Idle leaves v2 clients stuck in `Running`.
 - **Session-local config for `/model`**: `SessionEntry.config: Arc<Mutex<AppConfig>>` (clone of defaults at insert) — `/model` swaps the agent's `LlmClient` and the session view; the global config (and the TUI) are untouched. The TUI's numbered `/model <n>` picks need its fetched models list, so `resolve_model_args` keeps the digits branch TUI-only.
 - **`push_system` in both paths** keeps `ui_history` parity: the built-in reply lands as a system row (TUI replays it; ACP `session/load` skips system rows — same as tool/system output, accepted gap).
-- **Wire-verified**: `/cwd` → `agent_message_chunk "cwd: /tmp"` → `stopReason end_turn` with zero provider calls; `available_commands_update` lists all 14 built-ins even with an empty `.claude/commands`; `/memory add …` is wire-pinned as an agent-side reply plus an isolated `.lightrs/memory.json` write (`tests/acp_e2e.rs`, v1).
+- **Wire-verified**: `/cwd` → `agent_message_chunk "cwd: /tmp"` → `stopReason end_turn` with zero provider calls; `available_commands_update` lists all 15 carried built-ins even with an empty `.claude/commands`; `/review` expands into a one-shot plan-mode turn with session diffs in the prompt (shadows `.claude/commands/review.md`); `/memory add …` is wire-pinned as an agent-side reply plus an isolated `.lightrs/memory.json` write (`tests/acp_e2e.rs`, v1).
 
 ## Git transport on this machine (2026-11-24)
 

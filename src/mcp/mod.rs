@@ -27,8 +27,22 @@ const RESULT_CAP: usize = 64 * 1024;
 /// memory for the full RPC timeout (same class as the SSE line cap).
 const LINE_MAX: usize = 4 * 1024 * 1024;
 
-/// Server specs from `[mcp.<name>]` config: name → shell command.
-pub type McpSpecs = BTreeMap<String, String>;
+/// Per-server config from `[mcp.<name>]` in `config.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McpSpec {
+    pub command: String,
+    /// When non-empty, only these tool names are exposed (after `tools/list`).
+    pub enabled_tools: Vec<String>,
+    /// Tool names omitted from discovery and `tools/call`.
+    pub disabled_tools: Vec<String>,
+}
+
+/// Server specs from `[mcp.<name>]` config.
+pub type McpSpecs = BTreeMap<String, McpSpec>;
+
+const TOOL_DESC_MAX: usize = 96;
+const LIST_TOOLS_MAX: usize = 12 * 1024;
+const SCHEMA_MAX: usize = 4 * 1024;
 
 /// Lazy MCP server registry. Lives behind `Arc<Mutex>` on `Agent` so the
 /// agent lock is never held across a server RPC (approval-class deadlock).
@@ -61,30 +75,33 @@ impl McpManager {
         }
     }
 
-    /// `tools/list` formatted for the model: `name — description` lines.
+    /// `tools/list` formatted for the model: compact `name — description` lines
+    /// (schemas omitted — use [`Self::tool_schema`] via `mcp_call` `schema: true`).
     pub async fn list_tools(&mut self, server: &str) -> Result<String> {
         let tools = match self.ensure(server).await {
             Ok(srv) => srv.tools.clone(),
             Err(e) => return Err(e),
         };
-        if tools.is_empty() {
-            return Ok("no tools".into());
-        }
-        Ok(tools
-            .iter()
-            .map(|t| {
-                let name = t.get("name").and_then(Value::as_str).unwrap_or("?");
-                let desc = t
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .lines()
-                    .next()
-                    .unwrap_or("");
-                format!("{name} — {desc}")
-            })
-            .collect::<Vec<_>>()
-            .join("\n"))
+        Ok(format_tool_list(&tools))
+    }
+
+    /// One tool's `inputSchema` JSON (compact, capped) for on-demand discovery.
+    pub async fn tool_schema(&mut self, server: &str, tool: &str) -> Result<String> {
+        self.ensure(server).await?;
+        let tools = self.servers.get(server).map(|s| s.tools.as_slice()).unwrap_or(&[]);
+        let Some(entry) = tools.iter().find(|t| {
+            t.get("name").and_then(Value::as_str) == Some(tool)
+        }) else {
+            bail!("unknown MCP tool `{tool}` on `{server}`");
+        };
+        let schema = entry
+            .get("inputSchema")
+            .or_else(|| entry.get("input_schema"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut text = serde_json::to_string(&schema).unwrap_or_else(|_| "null".into());
+        text = crate::tools::truncate_bytes(&text, SCHEMA_MAX).to_string();
+        Ok(format!("{tool} inputSchema: {text}"))
     }
 
     /// `tools/call` — joins text parts; `isError` results come back prefixed.
@@ -137,21 +154,83 @@ impl McpManager {
         if self.servers.contains_key(server) {
             return Ok(self.servers.get_mut(server).unwrap());
         }
-        let command = self
+        let spec = self
             .specs
             .get(server)
+            .cloned()
             .with_context(|| format!("unknown MCP server `{server}`"))?;
-        let srv = McpServer::spawn(command, &self.sandbox, &self.workdir).await?;
+        let srv = McpServer::spawn(&spec, &self.sandbox, &self.workdir).await?;
         Ok(self.servers.entry(server.to_string()).or_insert(srv))
     }
 }
 
+pub(crate) fn filter_tools(mut tools: Vec<Value>, spec: &McpSpec) -> Vec<Value> {
+    if !spec.enabled_tools.is_empty() {
+        let allow: std::collections::HashSet<_> = spec.enabled_tools.iter().map(String::as_str).collect();
+        tools.retain(|t| {
+            t.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| allow.contains(n))
+        });
+    }
+    if !spec.disabled_tools.is_empty() {
+        let deny: std::collections::HashSet<_> = spec.disabled_tools.iter().map(String::as_str).collect();
+        tools.retain(|t| {
+            t.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| !deny.contains(n))
+        });
+    }
+    tools
+}
+
+pub(crate) fn format_tool_list(tools: &[Value]) -> String {
+    if tools.is_empty() {
+        return "no tools".into();
+    }
+    let mut lines = Vec::with_capacity(tools.len());
+    let mut bytes = 0usize;
+    for (i, t) in tools.iter().enumerate() {
+        let name = t.get("name").and_then(Value::as_str).unwrap_or("?");
+        let desc = t
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .lines()
+            .next()
+            .unwrap_or("");
+        let desc = crate::tools::truncate_bytes(desc, TOOL_DESC_MAX);
+        let line = format!("{name} — {desc}");
+        let line_bytes = line.len() + 1;
+        if bytes + line_bytes > LIST_TOOLS_MAX && !lines.is_empty() {
+            let rest = tools.len() - i;
+            let names: Vec<_> = tools[i..]
+                .iter()
+                .filter_map(|t| t.get("name").and_then(Value::as_str))
+                .take(12)
+                .collect();
+            lines.push(format!(
+                "... and {rest} more tool(s); names include: {}. Use mcp_call with schema:true for inputSchema.",
+                names.join(", ")
+            ));
+            return lines.join("\n");
+        }
+        bytes += line_bytes;
+        lines.push(line);
+    }
+    lines.push(
+        "Use mcp_call with schema:true and tool set to fetch one tool's inputSchema.".into(),
+    );
+    lines.join("\n")
+}
+
 impl McpServer {
     async fn spawn(
-        command: &str,
+        spec: &McpSpec,
         sandbox: &crate::tools::sandbox::SandboxCfg,
         workdir: &std::path::Path,
     ) -> Result<Self> {
+        let command = &spec.command;
         let (prog, argv) = crate::tools::sandbox::wrap_spawn(
             sandbox,
             workdir,
@@ -188,11 +267,12 @@ impl McpServer {
         .context("MCP initialize")?;
         srv.notify("notifications/initialized").await?;
         let listed = srv.rpc("tools/list", json!({})).await.context("MCP tools/list")?;
-        srv.tools = listed
+        let raw = listed
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        srv.tools = filter_tools(raw, spec);
         Ok(srv)
     }
 
@@ -284,6 +364,9 @@ struct McpCallArgs {
     server: String,
     /// Omit to list the server's tools instead of calling one.
     tool: Option<String>,
+    /// When true with `tool` set, return that tool's `inputSchema` instead of calling it.
+    #[serde(default)]
+    schema: bool,
     #[serde(default)]
     arguments: Value,
 }
@@ -307,9 +390,10 @@ pub async fn call_outcome(
             Err(e) => format!("error: {e:#}"),
             Ok(a) => {
                 let mut g = mcp.lock().await;
-                let out = match &a.tool {
-                    None => g.list_tools(&a.server).await,
-                    Some(t) => g.call(&a.server, t, a.arguments).await,
+                let out = match (&a.tool, a.schema) {
+                    (None, _) => g.list_tools(&a.server).await,
+                    (Some(t), true) => g.tool_schema(&a.server, t).await,
+                    (Some(t), false) => g.call(&a.server, t, a.arguments).await,
                 };
                 out.unwrap_or_else(|e| format!("error: {e:#}"))
             }
@@ -331,6 +415,46 @@ pub async fn call_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_tools_honors_allow_and_deny_lists() {
+        let tools = vec![
+            json!({"name": "a"}),
+            json!({"name": "b"}),
+            json!({"name": "c"}),
+        ];
+        let allow = filter_tools(
+            tools.clone(),
+            &McpSpec {
+                enabled_tools: vec!["a".into(), "c".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(allow.len(), 2);
+        let deny = filter_tools(
+            tools,
+            &McpSpec {
+                disabled_tools: vec!["b".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(deny.len(), 2);
+    }
+
+    #[test]
+    fn format_tool_list_caps_total_bytes() {
+        let tools: Vec<Value> = (0..200)
+            .map(|i| {
+                json!({
+                    "name": format!("tool_{i}"),
+                    "description": "x".repeat(200),
+                })
+            })
+            .collect();
+        let out = format_tool_list(&tools);
+        assert!(out.len() <= LIST_TOOLS_MAX + 512, "len {}", out.len());
+        assert!(out.contains("more tool(s)"), "{out}");
+    }
 
     /// Fake newline-JSON-RPC server: echoes each request id, serves
     /// initialize/tools/list/tools/call, ignores notifications.
@@ -361,7 +485,13 @@ done
         std::fs::create_dir_all(&dir).unwrap();
         let cmd = fake_server(&dir);
         let mut mgr = McpManager::new(
-            BTreeMap::from([("fake".to_string(), cmd)]),
+            BTreeMap::from([(
+                "fake".to_string(),
+                McpSpec {
+                    command: cmd,
+                    ..Default::default()
+                },
+            )]),
             crate::tools::sandbox::SandboxCfg::default(),
             dir.clone(),
         );
@@ -406,7 +536,10 @@ exit 0
         let mut mgr = McpManager::new(
             BTreeMap::from([(
                 "s".to_string(),
-                format!("sh {}", script.display()),
+                McpSpec {
+                    command: format!("sh {}", script.display()),
+                    ..Default::default()
+                },
             )]),
             crate::tools::sandbox::SandboxCfg::default(),
             dir.clone(),
@@ -441,7 +574,10 @@ printf '\n'
         let mut mgr = McpManager::new(
             BTreeMap::from([(
                 "s".to_string(),
-                format!("sh {}", script.display()),
+                McpSpec {
+                    command: format!("sh {}", script.display()),
+                    ..Default::default()
+                },
             )]),
             crate::tools::sandbox::SandboxCfg::default(),
             dir.clone(),
@@ -484,7 +620,10 @@ done
         let mut mgr = McpManager::new(
             BTreeMap::from([(
                 "s".to_string(),
-                format!("sh {}", script.display()),
+                McpSpec {
+                    command: format!("sh {}", script.display()),
+                    ..Default::default()
+                },
             )]),
             crate::tools::sandbox::SandboxCfg::default(),
             dir.clone(),

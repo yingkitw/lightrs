@@ -34,7 +34,7 @@ pub(crate) const MAX_BYTES: usize = 64 * 1024;
 /// too — an allowed URL bouncing to a metadata host is the same leak.
 /// Residual: a hostile hostname resolving to the link-local IP (DNS rebind)
 /// needs resolved-IP checks — deeper machinery, documented limit.
-/// Cloud metadata hostnames — exposed for formal verification (`verify` / Kani).
+/// Cloud metadata hostnames — exposed for formal verification (`verify` tests).
 pub(crate) const DENIED_METADATA_HOSTS: &[&str] = &[
     "169.254.169.254",          // AWS / Azure / GCP / DigitalOcean link-local
     "fd00:ec2::254",            // AWS IPv6 metadata

@@ -127,6 +127,10 @@ fn acp_v1_full_session_lifecycle() {
     let init = acp.wait(|m| m["id"] == 0);
     assert_eq!(init["result"]["protocolVersion"], 1, "init: {init}");
     assert_eq!(init["result"]["agentInfo"]["name"], "lightrs");
+    assert_eq!(
+        init["result"]["agentCapabilities"]["loadSession"], true,
+        "load: {init}"
+    );
 
     acp.send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"session/new",
         "params":{"cwd":home,"mcpServers":[]}}));
@@ -145,10 +149,20 @@ fn acp_v1_full_session_lifecycle() {
     let commands = acp.wait(|m| {
         m["params"]["update"]["sessionUpdate"] == "available_commands_update"
     });
+    let cmds = commands["params"]["update"]["availableCommands"]
+        .as_array()
+        .expect("available commands array");
+    assert_eq!(
+        cmds.len(),
+        15,
+        "carried built-ins + no project files: {cmds:?}"
+    );
     assert!(
-        commands["params"]["update"]["availableCommands"]
-            .as_array()
-            .is_some_and(|cmds| cmds.iter().any(|c| c["name"] == "memory")),
+        cmds.iter().any(|c| c["name"] == "memory"),
+        "available commands: {commands}"
+    );
+    assert!(
+        cmds.iter().any(|c| c["name"] == "review"),
         "available commands: {commands}"
     );
     let initial_usage = acp.wait(|m| m["params"]["update"]["sessionUpdate"] == "usage_update");
@@ -365,6 +379,22 @@ fn acp_v2_full_session_lifecycle() {
         idle["params"]["update"]["stopReason"], "cancelled",
         "idle: {idle}"
     );
+
+    // session/resume: same workdir persistence as v1 `session/load`.
+    acp.send(serde_json::json!({"jsonrpc":"2.0","id":4,"method":"session/resume",
+        "params":{"sessionId":"resume-1","cwd":home,"replayFrom":{"type":"start"}}}));
+    let frames = acp.drain_until(|m| m["id"] == 4);
+    assert!(
+        frames.iter().any(|m| {
+            m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        }),
+        "replay should include agent text: {frames:?}"
+    );
+    assert!(
+        frames.iter().any(|m| m["params"]["update"]["sessionUpdate"] == "replay_complete"),
+        "replay should end with replay_complete: {frames:?}"
+    );
+    assert!(frames.last().unwrap()["result"].is_object(), "resume: {:?}", frames.last());
 
     let _ = acp.child.kill();
     let _ = std::fs::remove_dir_all(&home);

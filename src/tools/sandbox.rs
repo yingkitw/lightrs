@@ -49,37 +49,43 @@ pub(crate) fn wrap_spawn(
             .collect();
         Ok(("sandbox-exec".into(), argv))
     } else if on_path("bwrap") {
-        let mut v = vec![
-            "--die-with-parent".to_string(),
-            "--ro-bind".into(),
-            "/".into(),
-            "/".into(),
-            "--bind".into(),
-            workdir.to_string_lossy().to_string(),
-            workdir.to_string_lossy().to_string(),
-            "--tmpfs".into(),
-            "/tmp".into(),
-            "--dev".into(),
-            "/dev".into(),
-            "--proc".into(),
-            "/proc".into(),
-        ];
-        if !cfg.network {
-            v.push("--unshare-net".into());
-        }
-        for w in writable_roots(workdir, cfg).into_iter().skip(1) {
-            // skip(1): workdir already bound above
-            let s = w.to_string_lossy().to_string();
-            v.extend(["--bind".into(), s.clone(), s]);
-        }
-        v.push(prog.to_string());
-        v.extend(args.iter().cloned());
-        Ok(("bwrap".into(), v))
+        Ok(("bwrap".into(), bwrap_argv(workdir, cfg, prog, args)))
     } else {
         bail!(
             "sandbox enabled but no backend on this platform — install bubblewrap (`bwrap`) or set [sandbox].on = false"
         )
     }
+}
+
+/// Bubblewrap argv prefix + wrapped command — pure structure, testable on every OS.
+fn bwrap_argv(workdir: &Path, cfg: &SandboxCfg, prog: &str, args: &[String]) -> Vec<String> {
+    let wd = workdir.to_string_lossy().to_string();
+    let mut v = vec![
+        "--die-with-parent".to_string(),
+        "--ro-bind".into(),
+        "/".into(),
+        "/".into(),
+        "--bind".into(),
+        wd.clone(),
+        wd,
+        "--tmpfs".into(),
+        "/tmp".into(),
+        "--dev".into(),
+        "/dev".into(),
+        "--proc".into(),
+        "/proc".into(),
+    ];
+    if !cfg.network {
+        v.push("--unshare-net".into());
+    }
+    for w in writable_roots(workdir, cfg).into_iter().skip(1) {
+        // skip(1): workdir already bound above
+        let s = w.to_string_lossy().to_string();
+        v.extend(["--bind".into(), s.clone(), s]);
+    }
+    v.push(prog.to_string());
+    v.extend(args.iter().cloned());
+    v
 }
 
 /// Writable roots: canonicalized workdir first, then tmp dirs, then configured
@@ -176,6 +182,62 @@ mod tests {
                 assert!(r.is_err());
             }
         }
+    }
+
+    #[test]
+    fn bwrap_argv_shape() {
+        let dir = Path::new("/tmp/lightrs-work");
+        let cfg = SandboxCfg {
+            on: true,
+            network: false,
+            writable: vec!["~/.cargo".into()],
+        };
+        let argv = bwrap_argv(dir, &cfg, "sh", &["-c".into(), "true".into()]);
+        let joined = argv.join(" ");
+        assert!(
+            joined.contains("--ro-bind / /"),
+            "root must be read-only bind first: {joined}"
+        );
+        assert!(
+            joined.contains(&format!("--bind {} {}", dir.display(), dir.display())),
+            "workdir rw bind: {joined}"
+        );
+        assert!(joined.contains("--tmpfs /tmp"), "{joined}");
+        assert!(joined.contains("--dev /dev"), "{joined}");
+        assert!(joined.contains("--proc /proc"), "{joined}");
+        assert!(joined.contains("--unshare-net"), "{joined}");
+        assert!(joined.contains("--die-with-parent"), "{joined}");
+        let cargo = crate::paths::home_dir().join(".cargo").to_string_lossy().to_string();
+        assert!(
+            joined.contains(&format!("--bind {cargo} {cargo}")),
+            "extra writable root: {joined}"
+        );
+        assert_eq!(argv.last().map(String::as_str), Some("true"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_actually_confines() {
+        if !on_path("bwrap") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("lightrs-sbx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = SandboxCfg { on: true, ..Default::default() };
+        let inside = format!("touch {}/in", dir.display());
+        let (prog, args) = wrap_spawn(&cfg, &dir, "sh", &["-c".into(), inside]).unwrap();
+        assert_eq!(prog, "bwrap");
+        let ok = std::process::Command::new(prog).args(&args).status().unwrap();
+        assert!(ok.success());
+        assert!(dir.join("in").exists());
+        let escape = dir.parent().unwrap().join(format!("sbx-escape-{}", std::process::id()));
+        let outside = format!("touch {}", escape.display());
+        let (prog, args) = wrap_spawn(&cfg, &dir, "sh", &["-c".into(), outside]).unwrap();
+        let st = std::process::Command::new(prog).args(&args).status().unwrap();
+        assert!(!st.success(), "write outside workdir must be denied");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(escape);
     }
 
     #[cfg(target_os = "macos")]

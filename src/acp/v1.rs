@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 
 use crate::acp::builtins;
 use crate::acp::engine::{
-    expand_slash, make_agent, prompt_text, run_turn_v1, send_chunk, send_usage_update,
+    expand_slash_for_turn, make_agent, prompt_text, run_turn_v1, send_chunk, send_usage_update,
     workdir_from_cwd,
 };
 use crate::agent::Agent as LightAgent;
@@ -168,7 +168,7 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
             async |request: InitializeRequest, responder, _cx| {
                 responder.respond(
                     InitializeResponse::new(request.protocol_version)
-                        .agent_capabilities(AgentCapabilities::new())
+                        .agent_capabilities(AgentCapabilities::new().load_session(true))
                         .agent_info(Implementation::new("lightrs", env!("CARGO_PKG_VERSION"))),
                 )
             },
@@ -421,9 +421,18 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                 return Ok(());
                             }
 
-                            // `/name args` expands through the same command
-                            // table the TUI uses (project + user-global).
-                            let user_text = expand_slash(&user_text, &workdir);
+                            let review_turn = user_text
+                                .trim()
+                                .strip_prefix('/')
+                                .and_then(|r| r.split_whitespace().next())
+                                .is_some_and(|n| n == "review");
+                            let user_text = {
+                                let guard = agent.lock().await;
+                                expand_slash_for_turn(&user_text, &workdir, &guard.ui_messages())
+                            };
+                            if review_turn {
+                                agent.lock().await.arm_read_only_turn();
+                            }
 
                             // Arm the cancel token so `session/cancel` can
                             // interrupt this turn; cleared on exit.
@@ -604,10 +613,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lightrs-acp-slash-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".claude/commands")).unwrap();
-        std::fs::write(dir.join(".claude/commands/review.md"), "Review the diff.").unwrap();
+        std::fs::write(dir.join(".claude/commands/audit.md"), "Audit the diff.").unwrap();
         assert_eq!(
-            crate::acp::engine::expand_slash("/review now", &dir),
-            "Review the diff.\n\nnow"
+            crate::acp::engine::expand_slash("/audit now", &dir),
+            "Audit the diff.\n\nnow"
+        );
+        assert!(
+            crate::acp::engine::expand_slash_for_turn("/review", &dir, &[])
+                .contains("Review the code changes"),
+            "built-in /review shadows project commands"
         );
         assert_eq!(
             crate::acp::engine::expand_slash("/nope", &dir),

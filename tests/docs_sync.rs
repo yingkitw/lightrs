@@ -70,7 +70,7 @@ const TOOLS: &[&str] = &[
 const SLASH: &[&str] = &[
     "help", "clear", "cwd", "cd", "todo", "editor", "status", "model", "context", "reload", "quiet",
     "skills", "export", "copy", "diff", "theme", "compact", "rewind", "branch", "undo", "plan",
-    "fork", "resume", "quit", "trust", "memory",
+    "fork", "resume", "quit", "trust", "memory", "review", "init", "doctor",
 ];
 
 #[test]
@@ -231,7 +231,14 @@ fn agents_lists_every_integration_test() {
 #[test]
 fn agents_and_spec_reference_same_doc_set() {
     let agents = read("AGENTS.md");
-    for doc in ["README.md", "SPEC.md", "ARCHITECTURE.md", "TODO.md", "MEMORY.md"] {
+    for doc in [
+        "README.md",
+        "SPEC.md",
+        "ARCHITECTURE.md",
+        "TODO.md",
+        "MEMORY.md",
+        "docs/verify.md",
+    ] {
         assert!(agents.contains(doc), "AGENTS.md should reference {doc}");
     }
 }

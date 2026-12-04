@@ -214,7 +214,7 @@ pub fn workdir_from_cwd(cwd: impl AsRef<Path>) -> PathBuf {
 /// `/name args` → the command's expanded body (project or user-global
 /// command); anything else passes through unchanged. Built-ins stay
 /// TUI-local — only prompt-expansion commands are exposed over ACP.
-pub fn expand_slash(text: &str, workdir: &Path) -> String {
+pub fn expand_slash_for_turn(text: &str, workdir: &Path, ui: &[crate::chat::UiMessage]) -> String {
     let Some(rest) = text.strip_prefix('/') else {
         return text.to_string();
     };
@@ -223,15 +223,22 @@ pub fn expand_slash(text: &str, workdir: &Path) -> String {
         None => (rest, ""),
     };
     // Built-in prompt expansions shadow project commands of the same name,
-    // matching the TUI's precedence (`/init` drafts AGENTS.md).
+    // matching the TUI's precedence (`/init`, `/review`).
     if name == "init" {
         return crate::commands::INIT_PROMPT.to_string();
+    }
+    if name == "review" {
+        return crate::commands::format_review_prompt(ui, args);
     }
     crate::commands::load(workdir)
         .into_iter()
         .find(|d| d.name == name)
         .map(|d| crate::commands::expand(&d, args))
         .unwrap_or_else(|| text.to_string())
+}
+
+pub fn expand_slash(text: &str, workdir: &Path) -> String {
+    expand_slash_for_turn(text, workdir, &[])
 }
 
 pub(crate) fn truncate(s: &str, max: usize) -> String {

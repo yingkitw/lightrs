@@ -22,7 +22,7 @@ pub mod skills;
 pub mod tools;
 pub mod tui;
 
-#[cfg(any(test, kani))]
+#[cfg(test)]
 pub mod verify;
 
 use anyhow::Result;

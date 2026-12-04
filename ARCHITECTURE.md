@@ -116,7 +116,7 @@ Reference: [Codex `codex-rs/tui`](https://github.com/openai/codex/tree/main/code
 | Theme | Shared palette `tui/theme.rs` (roles, diff +/-, code blocks) |
 | Composer | Multi-line input, **Ctrl+P/N** history (`tui/composer.rs`) |
 | Lifecycle | Busy spinner; **Esc / Ctrl+C** interrupt |
-| Slash | Local only (`tui/slash.rs`): `/help`, `/branch`, `/clear`, `/compact`, `/context`, `/copy`, `/cwd`, `/cd`, `/diff`, `/doctor`, `/editor`, `/export`, `/fork`, `/init`, `/memory`, `/model`, `/plan`, `/quiet`, `/quit`, `/reload`, `/resume`, `/rewind`, `/skills`, `/status`, `/theme`, `/todo`, `/trust`, `/undo` |
+| Slash | Local only (`tui/slash.rs`): `/help`, `/branch`, `/clear`, `/compact`, `/context`, `/copy`, `/cwd`, `/cd`, `/diff`, `/doctor`, `/editor`, `/export`, `/fork`, `/init`, `/memory`, `/model`, `/plan`, `/quiet`, `/quit`, `/reload`, `/resume`, `/rewind`, `/review`, `/skills`, `/status`, `/theme`, `/todo`, `/trust`, `/undo` |
 
 Not in v0.1: Codex bottom-pane modals, side-by-side diff pane. Shell exec uses input-pane **y/n** approval when configured (`[shell].require_approval` or allowlist block); one prompt covers all `run_command` calls in a model step (`approval::resolve_shell_approvals`).
 
@@ -126,7 +126,7 @@ Not in v0.1: Codex bottom-pane modals, side-by-side diff pane. Shell exec uses i
 
 Build profiles: default is the editor-compatible binary — TUI + ACP v1/v2 + syntect (~4.9 MB release). `[profile.release]` uses `opt-level = "z"` + `panic = "abort"` + `lto` + `codegen-units = 1` + `strip` — size-for-speed is free here (network-bound agent, no `catch_unwind`, TUI panic hook still runs before abort). `--no-default-features --features syntect` is the TUI-only build (~4.2 MB); `--no-default-features` is the smallest TUI (~3.0 MB, plain code fences). ACP is optional only for custom minimal builds because a default TUI-only install silently breaks lightdesktop.
 
-Tests: `tests/docs_sync.rs` (doc drift — tools, slash lists in SPEC+ARCH, context budget constants vs source, tests/ inventory in AGENTS); `tests/provider_fixtures.rs` + `tests/fixtures/` (chat JSON + SSE, including Kimi/GLM/MiniMax tool streams); `tests/support/` (shared mock that records request bodies) backs `tests/approval_turn.rs` (mutex/approval regression), `tests/context_budget.rs` (wire-window + compaction on real requests), `tests/weak_model.rs` (weak→primary escalation), `tests/tui_busy_spec.rs`, `tests/cli.rs` (spawned-binary e2e — isolated HOME, `exec`/`doctor`/`migrate`/`import` vs the support mock). Run locally: `cargo test`, `cargo test --no-default-features --lib`, `cargo build --release`.
+Tests: `tests/docs_sync.rs` (doc drift — tools, slash lists in SPEC+ARCH, context budget constants vs source, tests/ inventory in AGENTS); `tests/provider_fixtures.rs` + `tests/fixtures/` (chat JSON + SSE, including Kimi/GLM/MiniMax tool streams); `tests/support/` (shared mock that records request bodies) backs `tests/approval_turn.rs` (mutex/approval regression), `tests/context_budget.rs` (wire-window + compaction on real requests), `tests/weak_model.rs` (weak→primary escalation), `tests/tui_busy_spec.rs`, `tests/cli.rs` (spawned-binary e2e — isolated HOME, `exec`/`doctor`/`migrate`/`import` vs the support mock). Formal invariants: `src/verify/` — `formalmethods` bounded proofs + proptest (`cargo test verify::`; see `docs/verify.md`). Run locally: `cargo test`, `cargo test --no-default-features --lib`, `cargo build --release`.
 
 ## Security notes
 

@@ -2,6 +2,15 @@
 
 ## Done
 
+- [x] ACP v2 `session/resume` (2026-12-04): restores per-workdir saved session under client `sessionId`; optional `replayFrom: {type:start}` replays user/agent/thought chunks + `replay_complete`; advertises commands + `usage_update` like `session/new`. Test: `acp_v2_full_session_lifecycle` resume arm
+- [x] `/review` read-only built-in (2026-12-04): carried prompt expansion like `/init` — session `FileDiffUi`s inlined (24 KiB cap), one-shot plan mode (`arm_read_only_turn` / `finish_read_only_turn` on turn end), shadows project `review.md`; TUI `ReadOnlyPrompt`, ACP v1+v2 wire path
+- [x] MCP formal proofs (2026-12-04): `proof_mcp_filter_tools_subset_and_allow` + `proof_mcp_format_tool_list_bounded` in `verify/formal_proofs.rs`; `docs/verify.md` invariant #7
+- [x] Competitive lean batch (2026-12-04): ACP v1 advertises `loadSession: true`; MCP discovery capped (`format_tool_list` 12 KiB, per-tool desc 96 B) + on-demand `mcp_call` `schema: true`; `[mcp.*] enabled_tools` / `disabled_tools` filter after `tools/list`
+- [x] Formal verification on `formalmethods` (replaced Kani): `formalmethods` dev-dep; `src/verify/formal_proofs.rs` (`proof::verify` on truncate/shell chrome/redact shape) + `properties.rs` proptest; `docs/verify.md` + README/ARCHITECTURE/AGENTS/MEMORY aligned. Run: `cargo test verify::`
+- [x] `timeout_kills_process_group_and_reaps` race fixed — background `(sleep 1; touch)` aligned with 1s timeout; grandchild now sleeps 30s before touch
+- [x] `/editor` temp paths parallel-safe: `run_editor_on_tempfile` uses `{pid}-{seq}.md` so lib tests don't race on one file; leak test uses before/after count
+- [x] Linux `bwrap` sandbox pinned: extracted `bwrap_argv` (cross-platform shape test: ro-bind, workdir bind, tmpfs/dev/proc, `--unshare-net`, writable extras); `bwrap_actually_confines` live on Linux when `bwrap` on PATH. `docs_sync` now requires `docs/verify.md` in AGENTS.md
+
 - [x] Default install keeps ACP enabled: `default = ["full"]` in `Cargo.toml` so plain `cargo install --path .` can no longer clobber the global lightdesktop-compatible binary with a TUI-only build. TUI-only remains available as `--no-default-features [--features syntect]`; README/ARCHITECTURE/MEMORY and lightdesktop operator notes updated. Regression pin: `docs_sync::default_features_keep_acp_in_the_install`
 
 - [x] code-cli capability migration (lean subset): Brave **`web_search`** (`tools/web.rs` — web/news/videos endpoints, 1–10 titled results, 400-char/50-word query validation, `BRAVE_SEARCH_API_KEY`/`BRAVE_API_KEY` then global `[web].brave_api_key`, 64 KiB response cap, cancel-aware) · process-local **`background_task`** (`tools/background.rs` — start/list/status/output/cancel, shell deny+allowlist+approval parity through `command_for_approval`, process-group cancel, 64 KiB/stream + 8 KiB preview caps, 32-task cap, cleanup-on-exit guard; inspection ops stay plan-mode allowed while start/cancel process control is denied) · **`/memory`** (`memory.rs` — project `.lightrs/memory.json` + global `~/.config/lightrs/memory.json`, add/list/search/delete, 128×2 KiB caps, system-prompt injection, shared TUI/ACP built-in implementation) · multi-format **`/export`** (Markdown plus structured JSON and flattened CSV selected by explicit format or extension). Tests: Brave response fixtures, memory CRUD/search/context, export JSON/CSV/spec parsing, background lifecycle/cancel/policy/approval parsing, ACP `/memory` advertisement + isolated execution, docs-sync extension
@@ -166,11 +175,11 @@
 
 - [x] MCP import documented (stored `mcp.json`; no in-process server in v0.1)
 
-## Scorecard (2026-11-18, rev 3)
+## Scorecard (2026-12-04, rev 4)
 
 | Dimension | Score | Note |
 |-----------|-------|------|
-| Correctness & coverage | 5 | 435 lib + 13 integration suites; regression tests shipped with every audit fix (lsp escape, MCP respawn, spawn inheritance, cwd ×3, read_roots ×3); live seatbelt enforcement e2e |
+| Correctness & coverage | 5 | `formalmethods` verify suite + `bwrap_argv_shape` on all OSes + `bwrap_actually_confines` on Linux when `bwrap` present; seatbelt live test on macOS |
 | Agent reliability | 5 | Step cap, interrupt→pgkill, heal loop, fallback + weak-model routing, cancel propagates to sub-agents/MCP/LSP; child agents get fresh cwd cell |
 | UX (TUI) | 5 | `!cmd` side-channel, `/init`, `/doctor`, session cwd persistence; OpenCode signals + mermaid ASCII panels (doc fences drift-guarded) |
 | Maintainability | 5 | `slash.rs` (1390 lines, ~2× next file) split → `slash/{mod,model}.rs` along the `/model` domain seam; `agent/context/` module; audit pass removed dead methods + one-use traits |
@@ -178,11 +187,13 @@
 | Footprint | 5 | `opt-level=z`+`panic=abort` → 4.2M default / 3.0M minimal / 4.9M full (−46%); zero deps added by MCP/LSP/sandbox (`git diff Cargo.lock` empty) |
 | Token efficiency | 5 | Wire window + stored compact + weak-model routing; system prompt stays terse — all feature lines conditional (roots/mcp/plan only when configured), ~65-line prompt builder |
 
-**Weakest next:** brainstorm cleared — all round-2 items resolved. Next audit axis: Linux `bwrap` path is written but untested (this machine is macOS).
+**Weakest next:** brainstorm cleared; Linux bwrap argv + optional live confinement test shipped (2026-12-04). Next audit axis: sandbox escalation (codex-style re-run outside confinement) — deliberate non-goal unless user requests.
 
 **Weakest next:** all brainstorm candidates below are incremental polish, not load-bearing — pick by user pull.
 
 ## Brainstorm (unprioritized)
+
+*(intel round 6 — Claude Code + Codex CLI, 2026-12-04 — see competitive chat; shipped: MCP list cap + schema fetch, loadSession, tool allowlists)*
 
 *(intel round 3 — codex rust-v0.70–0.73 + opencode 2.3.x, 2026-11-18)*
 

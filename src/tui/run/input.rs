@@ -70,6 +70,11 @@ pub(crate) fn submit_line(
                 // History recalls the typed `/name args`, not the expanded body.
                 return kick_turn(prompt, &line, agent, app, kick_tx);
             }
+            SlashAction::ReadOnlyPrompt(prompt) => {
+                agent.blocking_lock().arm_read_only_turn();
+                drop(guard);
+                return kick_turn(prompt, &line, agent, app, kick_tx);
+            }
         });
     }
     kick_turn(line.clone(), &line, agent, app, kick_tx)
@@ -665,24 +670,20 @@ mod tests {
         // unknown `/name` — the command file must exist on disk.
         let dir = std::env::temp_dir().join(format!("lightrs-pcmd-{}", std::process::id()));
         std::fs::create_dir_all(dir.join(".claude/commands")).unwrap();
-        std::fs::write(
-            dir.join(".claude/commands/review.md"),
-            "Review the diff.",
-        )
-        .unwrap();
+        std::fs::write(dir.join(".claude/commands/audit.md"), "Audit the diff.").unwrap();
 
         let agent = test_agent();
         let mut app = test_app();
         app.config.workdir = dir.clone();
         let (kick_tx, mut kick_rx) = mpsc::unbounded_channel::<String>();
 
-        let action = submit_line("/review src/lib.rs".into(), &agent, &mut app, &kick_tx).unwrap();
+        let action = submit_line("/audit src/lib.rs".into(), &agent, &mut app, &kick_tx).unwrap();
 
         assert_eq!(action, InputAction::Continue);
         // Model gets the expanded body; composer history keeps the typed line.
         assert_eq!(
             kick_rx.try_recv().unwrap(),
-            "Review the diff.\n\nsrc/lib.rs"
+            "Audit the diff.\n\nsrc/lib.rs"
         );
         assert_eq!(app.state, RunState::Busy);
         let _ = std::fs::remove_dir_all(&dir);

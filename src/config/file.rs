@@ -63,6 +63,10 @@ pub(crate) struct FileSandbox {
 #[derive(Debug, Deserialize)]
 pub(crate) struct FileMcp {
     pub command: String,
+    #[serde(default)]
+    pub enabled_tools: Vec<String>,
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,7 +272,14 @@ pub(crate) fn external_from_files(
         let Some(src) = src else { continue };
         if let Some(m) = &src.mcp {
             for (name, s) in m {
-                cfg.mcp.insert(name.clone(), s.command.clone());
+                cfg.mcp.insert(
+                    name.clone(),
+                    crate::mcp::McpSpec {
+                        command: s.command.clone(),
+                        enabled_tools: s.enabled_tools.clone(),
+                        disabled_tools: s.disabled_tools.clone(),
+                    },
+                );
             }
         }
         if let Some(m) = &src.lsp {
@@ -474,8 +485,8 @@ command = "local-server"
         )
         .unwrap();
         let cfg = external_from_files(Some(&project), Some(&global));
-        assert_eq!(cfg.mcp["docs"], "project-docs");
-        assert_eq!(cfg.mcp["local"], "local-server");
+        assert_eq!(cfg.mcp["docs"].command, "project-docs");
+        assert_eq!(cfg.mcp["local"].command, "local-server");
         assert_eq!(cfg.lsp["rust"].0, "rust-analyzer");
         assert_eq!(cfg.lsp["rust"].1, vec!["rs".to_string()]);
     }

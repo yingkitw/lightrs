@@ -395,7 +395,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let args = RunCommandArgs {
-            command: format!("(sleep 1; touch {}) & sleep 30", marker.display()),
+            // Grandchild must outlive the timeout — a 1s touch race falsely passes.
+            command: format!("(sleep 30; touch {}) & sleep 30", marker.display()),
             timeout_secs: Some(1),
         };
         let policy = ShellPolicy::default();

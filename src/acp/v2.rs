@@ -9,8 +9,9 @@ use agent_client_protocol::{Agent, Client, Error, Result, Stdio};
 use tokio::sync::Mutex;
 
 use crate::acp::builtins;
-use crate::acp::engine::{expand_slash, make_agent, workdir_from_cwd};
+use crate::acp::engine::{expand_slash_for_turn, make_agent, workdir_from_cwd};
 use crate::agent::{Agent as LightAgent, ObserveEvent};
+use crate::chat::{UiMessage, UiRole};
 use crate::config::AppConfig;
 
 struct Session {
@@ -37,6 +38,36 @@ impl V2State {
         }
     }
 
+    /// `session/resume`: restore the workdir's saved session under the client id.
+    async fn resume(
+        &self,
+        request: &schema::ResumeSessionRequest,
+    ) -> Result<Vec<UiMessage>> {
+        let cwd = workdir_from_cwd(&request.cwd);
+        let Some(saved) = crate::session::load(&cwd).map_err(|e| {
+            Error::internal_error().data(format!("{e:#}"))
+        })? else {
+            return Err(Error::internal_error().data(format!(
+                "no saved session for {}",
+                cwd.display()
+            )));
+        };
+        let ui = saved.ui_history.clone();
+        let mut agent = make_agent(&self.defaults, cwd.clone())
+            .map_err(|e| Error::internal_error().data(format!("{e:#}")))?;
+        agent.restore_session(saved);
+        self.sessions.lock().await.insert(
+            request.session_id.clone(),
+            Session {
+                agent: Arc::new(Mutex::new(agent)),
+                workdir: cwd,
+                cancel_tx: Mutex::new(None),
+                config: Arc::new(Mutex::new(self.defaults.clone())),
+            },
+        );
+        Ok(ui)
+    }
+
     async fn create(&self, cwd: PathBuf) -> Result<schema::SessionId> {
         let agent = make_agent(&self.defaults, cwd.clone())
             .map_err(|e| Error::internal_error().data(format!("{e:#}")))?;
@@ -53,6 +84,54 @@ impl V2State {
             },
         );
         Ok(id)
+    }
+}
+
+fn advertise_commands(
+    connection: &ConnectionTo<Client>,
+    session_id: &schema::SessionId,
+    cwd: &std::path::Path,
+) -> Result<()> {
+    let builtin_names: std::collections::HashSet<&str> =
+        builtins::BUILTINS.iter().map(|b| b.name).collect();
+    let mut commands: Vec<_> = crate::commands::load(cwd)
+        .into_iter()
+        .filter(|d| !builtin_names.contains(d.name.as_str()))
+        .map(|d| {
+            let desc = if d.description.is_empty() {
+                d.name.clone()
+            } else {
+                d.description
+            };
+            schema::AvailableCommand::Command(schema::Command::new(d.name, desc))
+        })
+        .collect();
+    commands.extend(builtins::BUILTINS.iter().map(|b| {
+        schema::AvailableCommand::Command(schema::Command::new(b.name, b.description))
+    }));
+    if commands.is_empty() {
+        return Ok(());
+    }
+    send_update(
+        connection,
+        session_id,
+        schema::SessionUpdate::AvailableCommandsUpdate(
+            schema::AvailableCommandsUpdate::new(commands),
+        ),
+    )
+}
+
+/// Persisted UI rows → v2 replay chunks (`session/resume` with `replayFrom`).
+fn replay_v2_update(m: &UiMessage, seq: &mut u64) -> Option<schema::SessionUpdate> {
+    *seq += 1;
+    let id = schema::MessageId::new(format!("replay-{seq}"));
+    let chunk =
+        schema::ContentChunk::new(m.content.clone().into(), id);
+    match m.role {
+        UiRole::User => Some(schema::SessionUpdate::UserMessageChunk(chunk)),
+        UiRole::Assistant => Some(schema::SessionUpdate::AgentMessageChunk(chunk)),
+        UiRole::Thinking => Some(schema::SessionUpdate::AgentThoughtChunk(chunk)),
+        _ => None,
     }
 }
 
@@ -123,38 +202,7 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                         Err(e) => return responder.respond_with_error(e),
                     };
                     responder.respond(schema::NewSessionResponse::new(session_id.clone()))?;
-                    // Project/user-global commands plus carried built-ins —
-                    // same surface as v1 (see acp/builtins.rs). Built-ins
-                    // shadow same-name project files, matching the TUI.
-                    let builtin_names: std::collections::HashSet<&str> =
-                        builtins::BUILTINS.iter().map(|b| b.name).collect();
-                    let mut commands: Vec<_> = crate::commands::load(&cwd)
-                        .into_iter()
-                        .filter(|d| !builtin_names.contains(d.name.as_str()))
-                        .map(|d| {
-                            let desc = if d.description.is_empty() {
-                                d.name.clone()
-                            } else {
-                                d.description
-                            };
-                            schema::AvailableCommand::Command(schema::Command::new(d.name, desc))
-                        })
-                        .collect();
-                    commands.extend(builtins::BUILTINS.iter().map(|b| {
-                        schema::AvailableCommand::Command(schema::Command::new(
-                            b.name,
-                            b.description,
-                        ))
-                    }));
-                    if !commands.is_empty() {
-                        let _ = send_update(
-                            &connection,
-                            &session_id,
-                            schema::SessionUpdate::AvailableCommandsUpdate(
-                                schema::AvailableCommandsUpdate::new(commands),
-                            ),
-                        );
-                    }
+                    advertise_commands(&connection, &session_id, &cwd)?;
                     let agent = {
                         let sessions = state.sessions.lock().await;
                         sessions.get(&session_id).map(|s| Arc::clone(&s.agent))
@@ -169,6 +217,61 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                             schema::IdleStateUpdate::new(),
                         )),
                     )
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = Arc::clone(&state);
+                async move |request: schema::ResumeSessionRequest,
+                            responder: Responder<schema::ResumeSessionResponse>,
+                            connection: ConnectionTo<Client>| {
+                    let replay = match &request.replay_from {
+                        None => false,
+                        Some(schema::ReplayFrom::Start(_)) => true,
+                        Some(_) => {
+                            return responder.respond_with_error(
+                                Error::invalid_params().data("unsupported replay cursor"),
+                            );
+                        }
+                    };
+                    let ui = match state.resume(&request).await {
+                        Ok(ui) => ui,
+                        Err(e) => return responder.respond_with_error(e),
+                    };
+                    if replay {
+                        let mut seq = 0u64;
+                        for m in &ui {
+                            if let Some(update) = replay_v2_update(m, &mut seq) {
+                                send_update(&connection, &request.session_id, update)?;
+                            }
+                        }
+                        send_update(
+                            &connection,
+                            &request.session_id,
+                            schema::SessionUpdate::ReplayComplete(schema::ReplayComplete::new()),
+                        )?;
+                    }
+                    let cwd = workdir_from_cwd(&request.cwd);
+                    advertise_commands(&connection, &request.session_id, &cwd)?;
+                    let agent = {
+                        let sessions = state.sessions.lock().await;
+                        sessions
+                            .get(&request.session_id)
+                            .map(|s| Arc::clone(&s.agent))
+                    };
+                    if let Some(agent) = agent {
+                        send_usage_update(&connection, &request.session_id, &agent).await;
+                    }
+                    send_update(
+                        &connection,
+                        &request.session_id,
+                        schema::SessionUpdate::StateUpdate(schema::StateUpdate::Idle(
+                            schema::IdleStateUpdate::new(),
+                        )),
+                    )?;
+                    responder.respond(schema::ResumeSessionResponse::new())
                 }
             },
             agent_client_protocol::on_receive_request!(),
@@ -299,7 +402,18 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                 }
                                 return Ok(());
                             }
-                            let prompt = expand_slash(&prompt, &workdir);
+                            let review_turn = prompt
+                                .trim()
+                                .strip_prefix('/')
+                                .and_then(|r| r.split_whitespace().next())
+                                .is_some_and(|n| n == "review");
+                            let prompt = {
+                                let guard = agent.lock().await;
+                                expand_slash_for_turn(&prompt, &workdir, &guard.ui_messages())
+                            };
+                            if review_turn {
+                                agent.lock().await.arm_read_only_turn();
+                            }
                             let (cancel_tx, cancel_rx) =
                                 tokio::sync::watch::channel(false);
                             {
@@ -427,9 +541,13 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                             // Deltas (live or the post-hoc emit on the
                             // non-stream path) already delivered the reply —
                             // the tail only reports how the turn ended.
-                            let stop = match result {
-                                Ok(_) => schema::StopReason::EndTurn,
-                                Err(e) if crate::provider::is_interrupted(&e) => {
+                            let stop = match &result {
+                                Ok(_) => {
+                                    let guard = usage_agent.lock().await;
+                                    let _ = crate::session::save(&guard, &workdir);
+                                    schema::StopReason::EndTurn
+                                }
+                                Err(e) if crate::provider::is_interrupted(e) => {
                                     schema::StopReason::Cancelled
                                 }
                                 Err(e) => {
@@ -499,6 +617,26 @@ mod tests {
             workdir: std::env::temp_dir(),
             ..AppConfig::test()
         }
+    }
+
+    #[test]
+    fn replay_v2_maps_roles_to_chunks() {
+        let cases = [
+            (UiRole::User, "user_message_chunk"),
+            (UiRole::Assistant, "agent_message_chunk"),
+            (UiRole::Thinking, "agent_thought_chunk"),
+        ];
+        let mut seq = 0u64;
+        for (role, want) in cases {
+            let upd = replay_v2_update(&UiMessage::with_role(role, "body"), &mut seq)
+                .expect("chunk expected");
+            let tag = serde_json::to_value(&upd).unwrap()["sessionUpdate"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert_eq!(tag, want, "role {role:?}");
+        }
+        assert!(replay_v2_update(&UiMessage::with_role(UiRole::Tool, "x"), &mut seq).is_none());
     }
 
     #[tokio::test]
