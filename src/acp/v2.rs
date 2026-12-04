@@ -2,17 +2,22 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use agent_client_protocol::v2::{ConnectionTo, Responder, schema};
 use agent_client_protocol::{Agent, Client, Error, Result, Stdio};
 use tokio::sync::Mutex;
+use tokio::sync::{mpsc, watch};
 
 use crate::acp::builtins;
 use crate::acp::engine::{expand_slash_for_turn, make_agent, workdir_from_cwd};
 use crate::agent::{Agent as LightAgent, ObserveEvent};
 use crate::chat::{UiMessage, UiRole};
 use crate::config::AppConfig;
+use crate::tui::{AgentEvent, AskUserRequest};
 
 struct Session {
     agent: Arc<Mutex<LightAgent>>,
@@ -27,6 +32,7 @@ struct V2State {
     defaults: AppConfig,
     sessions: Mutex<HashMap<schema::SessionId, Session>>,
     next_id: Mutex<u64>,
+    supports_form_elicitation: AtomicBool,
 }
 
 impl V2State {
@@ -35,7 +41,17 @@ impl V2State {
             defaults,
             sessions: Mutex::new(HashMap::new()),
             next_id: Mutex::new(1),
+            supports_form_elicitation: AtomicBool::new(false),
         }
+    }
+
+    fn set_form_elicitation(&self, supported: bool) {
+        self.supports_form_elicitation
+            .store(supported, Ordering::Release);
+    }
+
+    fn supports_form_elicitation(&self) -> bool {
+        self.supports_form_elicitation.load(Ordering::Acquire)
     }
 
     /// `session/resume`: restore the workdir's saved session under the client id.
@@ -146,6 +162,39 @@ fn send_update(
     ))
 }
 
+async fn answer_asks_v2(
+    mut requests: mpsc::UnboundedReceiver<AgentEvent>,
+    connection: ConnectionTo<Client>,
+    session_id: schema::SessionId,
+    mut cancel: watch::Receiver<bool>,
+) {
+    while let Some(AgentEvent::AskUser(AskUserRequest { question, reply })) = requests.recv().await {
+        if *cancel.borrow() {
+            break;
+        }
+        let request = schema::CreateElicitationRequest::new(
+            schema::ElicitationFormMode::new(
+                schema::ElicitationSessionScope::new(session_id.clone()),
+                schema::ElicitationSchema::new().string("answer", true),
+            ),
+            question,
+        );
+        let pending = connection.send_request(request).block_task();
+        tokio::pin!(pending);
+        let response = tokio::select! {
+            response = &mut pending => response,
+            _ = cancel.changed() => break,
+        };
+        let answer = match response {
+            Ok(response) => serde_json::to_value(response)
+                .map(|value| crate::acp::engine::answer_from_elicitation(&value))
+                .unwrap_or_else(|error| format!("error: elicitation response: {error}")),
+            Err(error) => format!("error: ACP elicitation failed: {error}"),
+        };
+        let _ = reply.send(answer);
+    }
+}
+
 /// ACP `usage_update` is context-window state. Emit the post-turn estimate
 /// when the model has a known window; unknown models omit it rather than
 /// inventing a size.
@@ -176,17 +225,26 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
         .v2()
         .name("lightrs")
         .on_receive_request(
-            async |request: schema::InitializeRequest, responder, _cx| {
-                responder.respond(
-                    schema::InitializeResponse::new(
-                        request.protocol_version,
-                        schema::Implementation::new("lightrs", env!("CARGO_PKG_VERSION")),
+            {
+                let state = Arc::clone(&state);
+                async move |request: schema::InitializeRequest, responder, _cx| {
+                    let supports_form = request
+                        .capabilities
+                        .elicitation
+                        .as_ref()
+                        .is_some_and(|caps| caps.supports_form());
+                    state.set_form_elicitation(supports_form);
+                    responder.respond(
+                        schema::InitializeResponse::new(
+                            request.protocol_version,
+                            schema::Implementation::new("lightrs", env!("CARGO_PKG_VERSION")),
+                        )
+                        .capabilities(
+                            schema::AgentCapabilities::new()
+                                .session(schema::SessionCapabilities::new()),
+                        ),
                     )
-                    .capabilities(
-                        schema::AgentCapabilities::new()
-                            .session(schema::SessionCapabilities::new()),
-                    ),
-                )
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -425,12 +483,20 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
 
                             let think_id = schema::MessageId::new("think-1");
                             let mut tool_index = 0u64;
+                            let (ask_tx, ask_rx) = mpsc::unbounded_channel();
+                            let ask_task = state.supports_form_elicitation().then(|| {
+                                let conn = task_conn.clone();
+                                let sid = session_id.clone();
+                                let cancel = cancel_rx.clone();
+                                tokio::spawn(answer_asks_v2(ask_rx, conn, sid, cancel))
+                            });
+                            let ask_tx = state.supports_form_elicitation().then_some(ask_tx);
                             let tool_update =
                                 |u: schema::SessionUpdate| -> agent_client_protocol::Result<()> {
                                     send_update(&task_conn, &session_id, u)
                                 };
                             let usage_agent = Arc::clone(&agent);
-                            let result = LightAgent::run_user_turn_shared(
+                            let result = LightAgent::run_user_turn_shared_with_ask(
                                 agent,
                                 prompt,
                                 |ev| {
@@ -533,9 +599,14 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                 },
                                 cancel_rx,
                                 None,
+                                ask_tx.as_ref(),
                                 None,
                             )
                             .await;
+                            drop(ask_tx);
+                            if let Some(task) = ask_task {
+                                let _ = task.await;
+                            }
 
                             {
                                 let sessions = state.sessions.lock().await;

@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthenticateRequest, AuthenticateResponse, CancelNotification,
@@ -68,6 +71,7 @@ struct AcpV1State {
     defaults: AppConfig,
     sessions: Mutex<HashMap<SessionId, SessionEntry>>,
     next_id: Mutex<u64>,
+    supports_form_elicitation: AtomicBool,
 }
 
 impl AcpV1State {
@@ -76,7 +80,17 @@ impl AcpV1State {
             defaults,
             sessions: Mutex::new(HashMap::new()),
             next_id: Mutex::new(1),
+            supports_form_elicitation: AtomicBool::new(false),
         }
+    }
+
+    fn set_form_elicitation(&self, supported: bool) {
+        self.supports_form_elicitation
+            .store(supported, Ordering::Release);
+    }
+
+    fn supports_form_elicitation(&self) -> bool {
+        self.supports_form_elicitation.load(Ordering::Acquire)
     }
 
     async fn alloc_session_id(&self) -> SessionId {
@@ -165,12 +179,21 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
         .v1()
         .name("lightrs")
         .on_receive_request(
-            async |request: InitializeRequest, responder, _cx| {
-                responder.respond(
-                    InitializeResponse::new(request.protocol_version)
-                        .agent_capabilities(AgentCapabilities::new().load_session(true))
-                        .agent_info(Implementation::new("lightrs", env!("CARGO_PKG_VERSION"))),
-                )
+            {
+                let state = Arc::clone(&state);
+                async move |request: InitializeRequest, responder, _cx| {
+                    let supports_form = request
+                        .client_capabilities
+                        .elicitation
+                        .as_ref()
+                        .is_some_and(|caps| caps.supports_form());
+                    state.set_form_elicitation(supports_form);
+                    responder.respond(
+                        InitializeResponse::new(request.protocol_version)
+                            .agent_capabilities(AgentCapabilities::new().load_session(true))
+                            .agent_info(Implementation::new("lightrs", env!("CARGO_PKG_VERSION"))),
+                    )
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -451,6 +474,7 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                 &task_conn,
                                 &session_id,
                                 cancel_rx,
+                                state.supports_form_elicitation(),
                             )
                             .await;
 

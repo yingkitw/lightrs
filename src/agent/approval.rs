@@ -80,17 +80,17 @@ struct AskUserArgs {
     question: String,
 }
 
-/// `ask_user` — route the question through the TUI and wait for the answer.
-/// Headless/ACP have no ask channel: fail closed like shell approvals. The
-/// question text is already visible via the `ToolStart` row's arguments.
+/// `ask_user` — route the question through the TUI or a negotiated ACP
+/// elicitation channel. Headless and unsupported ACP clients fail closed.
 pub(crate) async fn ask_user_outcome(
     args: &str,
     ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
+    ask_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
     cancel: &watch::Receiver<bool>,
 ) -> ToolOutcome {
-    let Some(tx) = ui_tx else {
+    let Some(tx) = ui_tx.or(ask_tx) else {
         return ToolOutcome::ok(
-            "error: ask_user needs an interactive TUI (unavailable in exec/ACP)".to_string(),
+            "error: ask_user needs an interactive TUI or ACP elicitation support".to_string(),
         );
     };
     let fut = async {

@@ -12,7 +12,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use support::{serve_bodies_then_hang, sse_text};
+use support::{serve_bodies, serve_bodies_then_hang, sse_calls, sse_text};
 
 const T: Duration = Duration::from_secs(20);
 
@@ -245,6 +245,166 @@ fn acp_v1_full_session_lifecycle() {
     let resp = acp.wait(|m| m["id"] == 5);
     assert!(resp["error"].is_object(), "bogus mode: {resp}");
 
+    let _ = acp.child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn acp_v1_ask_user_round_trips_through_form_elicitation() {
+    let home = tmp("v1-elicitation");
+    let ask_args = serde_json::json!({"question":"Which file should I edit?"}).to_string();
+    let (base, _reqs) = serve_bodies(vec![
+        sse_calls(&[("call-1", "ask_user", &ask_args)]),
+        sse_text("I will edit src/main.rs"),
+    ]);
+    let mut acp = Acp::spawn(&home, &base, &[]);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}}}
+    }));
+    acp.wait(|m| m["id"] == 0);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"session/new",
+        "params":{"cwd":home,"mcpServers":[]}
+    }));
+    let new = acp.wait(|m| m["id"] == 1);
+    let sid = new["result"]["sessionId"].as_str().unwrap();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[{"type":"text","text":"Ask me first"}]}
+    }));
+    let question = acp.wait(|m| m["method"] == "elicitation/create");
+    assert_eq!(question["params"]["mode"], "form");
+    assert_eq!(question["params"]["message"], "Which file should I edit?");
+    assert_eq!(
+        question["params"]["requestedSchema"]["properties"]["answer"]["type"],
+        "string"
+    );
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":question["id"],
+        "result":{"action":"accept","content":{"answer":"src/main.rs"}}
+    }));
+    let frames = acp.drain_until(|m| m["id"] == 2);
+    assert!(
+        frames.iter().any(|m| m["params"]["update"]["title"]
+            == "tool result: src/main.rs"),
+        "tool result should contain the user's answer: {frames:?}"
+    );
+    assert_eq!(frames.last().unwrap()["result"]["stopReason"], "end_turn");
+    let _ = acp.child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn acp_v1_ask_user_without_negotiated_form_fails_closed() {
+    let home = tmp("v1-elicitation-unsupported");
+    let ask_args = serde_json::json!({"question":"Which file?"}).to_string();
+    let (base, _reqs) = serve_bodies(vec![
+        sse_calls(&[("call-1", "ask_user", &ask_args)]),
+        sse_text("I cannot ask interactively here"),
+    ]);
+    let mut acp = Acp::spawn(&home, &base, &[]);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":1,"clientCapabilities":{}}
+    }));
+    acp.wait(|m| m["id"] == 0);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"session/new",
+        "params":{"cwd":home,"mcpServers":[]}
+    }));
+    let new = acp.wait(|m| m["id"] == 1);
+    let sid = new["result"]["sessionId"].as_str().unwrap();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[{"type":"text","text":"Ask me first"}]}
+    }));
+    let frames = acp.drain_until(|m| m["id"] == 2);
+    assert!(!frames.iter().any(|m| m["method"] == "elicitation/create"));
+    assert!(frames.iter().any(|m| {
+        m["params"]["update"]["title"]
+            .as_str()
+            .is_some_and(|title| title.contains("ACP elicitation support"))
+    }));
+    assert_eq!(frames.last().unwrap()["result"]["stopReason"], "end_turn");
+    let _ = acp.child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn acp_v1_cancel_interrupts_pending_ask_user_elicitation() {
+    let home = tmp("v1-elicitation-cancel");
+    let ask_args = serde_json::json!({"question":"Which file?"}).to_string();
+    let (base, _reqs) = serve_bodies_then_hang(vec![sse_calls(&[("call-1", "ask_user", &ask_args)])]);
+    let mut acp = Acp::spawn(&home, &base, &[]);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}}}
+    }));
+    acp.wait(|m| m["id"] == 0);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"session/new",
+        "params":{"cwd":home,"mcpServers":[]}
+    }));
+    let new = acp.wait(|m| m["id"] == 1);
+    let sid = new["result"]["sessionId"].as_str().unwrap();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[{"type":"text","text":"Ask me first"}]}
+    }));
+    acp.wait(|m| m["method"] == "elicitation/create");
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":sid}
+    }));
+    let response = acp.wait(|m| m["id"] == 2);
+    assert_eq!(response["result"]["stopReason"], "cancelled");
+    let _ = acp.child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[cfg(feature = "acp-v2")]
+#[test]
+fn acp_v2_ask_user_round_trips_through_form_elicitation() {
+    let home = tmp("v2-elicitation");
+    let ask_args = serde_json::json!({"question":"Which file should I edit?"}).to_string();
+    let (base, _reqs) = serve_bodies(vec![
+        sse_calls(&[("call-1", "ask_user", &ask_args)]),
+        sse_text("I will edit src/main.rs"),
+    ]);
+    let mut acp = Acp::spawn(&home, &base, &["--protocol", "v2"]);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":2,"info":{"name":"test","version":"0"},
+            "capabilities":{"elicitation":{"form":{}}}}
+    }));
+    acp.wait(|m| m["id"] == 0);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":home,"mcpServers":[]}
+    }));
+    let new = acp.wait(|m| m["id"] == 1);
+    let sid = new["result"]["sessionId"].as_str().unwrap();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[{"type":"text","text":"Ask me first"}]}
+    }));
+    acp.wait(|m| m["id"] == 2);
+    let question = acp.wait(|m| m["method"] == "elicitation/create");
+    assert_eq!(question["params"]["mode"], "form");
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":question["id"],
+        "result":{"action":"accept","content":{"answer":"src/main.rs"}}
+    }));
+    let frames = acp.drain_until(|m| {
+        m["method"] == "session/update"
+            && m["params"]["update"]["sessionUpdate"] == "state_update"
+            && m["params"]["update"]["state"]["type"] == "idle"
+            && m["params"]["update"]["state"]["stopReason"]["type"] == "end_turn"
+    });
+    assert!(
+        frames.iter().any(|m| m["params"]["update"]["title"]
+            == "tool result: src/main.rs"),
+        "tool result should contain the user's answer: {frames:?}"
+    );
     let _ = acp.child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

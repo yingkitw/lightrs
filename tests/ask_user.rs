@@ -76,6 +76,51 @@ async fn ask_user_routes_answer_through_ui_channel() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_user_routes_through_independent_acp_channel() {
+    let (base, _reqs) = serve_bodies(vec![ask_call("which file?"), sse_text("using a.rs")]);
+    let dir = std::env::temp_dir().join(format!("lightrs-ask-acp-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let client = LlmClient::new(base, "k".into(), "m".into());
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        Arc::from(dir.as_path()),
+        ShellPolicy::default(),
+    )));
+    let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let responder = tokio::spawn(async move {
+        match ask_rx.recv().await.expect("ask event") {
+            AgentEvent::AskUser(req) => {
+                assert_eq!(req.question, "which file?");
+                let _ = req.reply.send("a.rs".to_string());
+            }
+            _ => panic!("expected AskUser"),
+        }
+    });
+
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    Agent::run_user_turn_shared_with_ask(
+        Arc::clone(&agent),
+        "pick one".into(),
+        |_| {},
+        cancel_rx,
+        None,
+        Some(&ask_tx),
+        None,
+    )
+    .await
+    .unwrap();
+    responder.await.unwrap();
+
+    let g = agent.lock().await;
+    assert!(g.ui_messages().iter().any(|m| {
+        m.tool_call.as_ref().is_some_and(|t| t.name == "ask_user")
+            && m.content == "a.rs"
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ask_user_fails_closed_headless() {
     let (base, _reqs) = serve_bodies(vec![ask_call("which?"), sse_text("ok")]);
     let dir = std::env::temp_dir().join(format!("lightrs-ask-headless-{}", std::process::id()));

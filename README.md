@@ -118,6 +118,11 @@ lightrs acp --provider kimi
 lightrs acp --protocol v2   # draft ACP v2 session lifecycle
 ```
 
+When an ACP client advertises form elicitation, `ask_user` asks one free-text
+question through `elicitation/create`; clients without that capability keep
+the existing fail-closed behavior. URL and arbitrary multi-field forms are not
+advertised or rendered.
+
 Wire the binary in your client’s agent settings (command + same env vars as the TUI). Logs go to **stderr**; **stdout** is JSON-RPC only. Clients get the same `/` surface as the TUI minus terminal-only commands: the agent advertises its built-ins (`/clear /compact /context /cwd /diff /doctor /fork /init /memory /model /review /skills /status /todo /undo`) plus `.claude/commands` files in an `available_commands_update` right after `session/new` — handled ones run agent-side with no model turn, `/init` and `/review` expand into a turn (`/review` is one-shot plan mode with session diffs inlined), and built-ins shadow same-name project files.
 
 ### Import from OpenCode

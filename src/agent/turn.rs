@@ -79,8 +79,8 @@ impl Agent {
         }
     }
 
-    /// Headless turn (exec/ACP): no cancel, no approval UI — shell commands
-    /// that would need a prompt are denied.
+    /// Headless turn (exec and unsupported ACP clients): no approval UI —
+    /// shell commands that would need a prompt are denied.
     pub async fn run_user_turn_headless(
         agent: Arc<tokio::sync::Mutex<Self>>,
         user_text: String,
@@ -98,8 +98,30 @@ impl Agent {
         ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
         steer: Option<&Arc<std::sync::Mutex<std::collections::VecDeque<String>>>>,
     ) -> Result<String> {
-        let out = Self::run_user_turn_shared_inner(agent.clone(), user_text, on, cancel, ui_tx, steer)
-            .await;
+        Self::run_user_turn_shared_with_ask(agent, user_text, on, cancel, ui_tx, None, steer).await
+    }
+
+    /// Shared turn path with an independent `ask_user` channel. ACP uses this
+    /// to support elicitation without making shell approval interactive.
+    pub async fn run_user_turn_shared_with_ask(
+        agent: Arc<tokio::sync::Mutex<Self>>,
+        user_text: String,
+        on: impl FnMut(ObserveEvent<'_>) + Send,
+        cancel: watch::Receiver<bool>,
+        ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
+        ask_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
+        steer: Option<&Arc<std::sync::Mutex<std::collections::VecDeque<String>>>>,
+    ) -> Result<String> {
+        let out = Self::run_user_turn_shared_inner(
+            agent.clone(),
+            user_text,
+            on,
+            cancel,
+            ui_tx,
+            ask_tx,
+            steer,
+        )
+        .await;
         agent.lock().await.finish_read_only_turn();
         out
     }
@@ -110,6 +132,7 @@ impl Agent {
         mut on: impl FnMut(ObserveEvent<'_>) + Send,
         cancel: watch::Receiver<bool>,
         ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
+        ask_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
         steer: Option<&Arc<std::sync::Mutex<std::collections::VecDeque<String>>>>,
     ) -> Result<String> {
         {
@@ -183,6 +206,7 @@ impl Agent {
                     cancel.clone(),
                     &mut on,
                     ui_tx,
+                    ask_tx,
                 )
                 .await?;
             }
@@ -444,6 +468,7 @@ async fn execute_one_tool_shared(
     cancel: watch::Receiver<bool>,
     on: &mut (impl FnMut(ObserveEvent<'_>) + Send),
     ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
+    ask_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
 ) -> Result<()> {
     on(ObserveEvent::ToolStart {
         name,
@@ -482,7 +507,7 @@ async fn execute_one_tool_shared(
     let outcome = match name {
         "web_fetch" => crate::tools::web::run(workdir, args, Some(&cancel)).await,
         "web_search" => crate::tools::web::run_search(args, Some(&cancel)).await,
-        "ask_user" => ask_user_outcome(args, ui_tx, &cancel).await,
+        "ask_user" => ask_user_outcome(args, ui_tx, ask_tx, &cancel).await,
         "spawn_agent" => spawn_agent_outcome(agent, workdir, args, &cancel).await,
         "mcp_call" => crate::mcp::call_outcome(agent, args, &cancel).await,
         "lsp" => crate::lsp::call_outcome(agent, workdir, args, &cancel).await,

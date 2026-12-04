@@ -8,9 +8,13 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{Client, v1::ConnectionTo};
 use anyhow::{Result, anyhow};
+use tokio::sync::{mpsc, watch};
 
 use crate::agent::{Agent, ObserveEvent};
 use crate::config::AppConfig;
+use crate::tui::{AgentEvent, AskUserRequest};
+
+const ASK_USER_DECLINED: &str = "(user declined to answer)";
 
 pub fn prompt_text(blocks: &[ContentBlock]) -> Result<String> {
     let mut parts = Vec::new();
@@ -48,10 +52,19 @@ pub async fn run_turn_v1(
     connection: &ConnectionTo<Client>,
     session_id: &SessionId,
     cancel: tokio::sync::watch::Receiver<bool>,
+    supports_elicitation: bool,
 ) -> Result<String> {
     let mut tool_index = 0u64;
     let usage_agent = Arc::clone(&agent);
-    let result = Agent::run_user_turn_shared(
+    let (ask_tx, ask_rx) = mpsc::unbounded_channel();
+    let ask_task = supports_elicitation.then(|| {
+        let conn = connection.clone();
+        let sid = session_id.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(answer_asks_v1(ask_rx, conn, sid, cancel))
+    });
+    let ask_tx = supports_elicitation.then_some(ask_tx);
+    let result = Agent::run_user_turn_shared_with_ask(
         agent,
         user_text,
         |ev| {
@@ -113,9 +126,14 @@ pub async fn run_turn_v1(
         },
         cancel,
         None,
+        ask_tx.as_ref(),
         None,
     )
     .await;
+    drop(ask_tx);
+    if let Some(task) = ask_task {
+        let _ = task.await;
+    }
 
     // ACP's usage_update is context-window state, not a billing counter:
     // emit the post-turn estimate so clients can render live context pressure.
@@ -123,6 +141,55 @@ pub async fn run_turn_v1(
         eprintln!("lightrs: usage_update failed: {error:#}");
     }
     result
+}
+
+async fn answer_asks_v1(
+    mut requests: mpsc::UnboundedReceiver<AgentEvent>,
+    connection: ConnectionTo<Client>,
+    session_id: SessionId,
+    mut cancel: watch::Receiver<bool>,
+) {
+    while let Some(AgentEvent::AskUser(AskUserRequest { question, reply })) = requests.recv().await {
+        if *cancel.borrow() {
+            break;
+        }
+        let request = agent_client_protocol::v1::schema::CreateElicitationRequest::new(
+            agent_client_protocol::v1::schema::ElicitationFormMode::new(
+                agent_client_protocol::v1::schema::ElicitationSessionScope::new(
+                    session_id.clone(),
+                ),
+                agent_client_protocol::v1::schema::ElicitationSchema::new()
+                    .string("answer", true),
+            ),
+            question,
+        );
+        let pending = connection.send_request(request).block_task();
+        tokio::pin!(pending);
+        let response = tokio::select! {
+            response = &mut pending => response,
+            _ = cancel.changed() => break,
+        };
+        let answer = match response {
+            Ok(response) => serde_json::to_value(response)
+                .map(|value| answer_from_elicitation(&value))
+                .unwrap_or_else(|error| format!("error: elicitation response: {error}")),
+            Err(error) => format!("error: ACP elicitation failed: {error}"),
+        };
+        let _ = reply.send(answer);
+    }
+}
+
+pub(crate) fn answer_from_elicitation(response: &serde_json::Value) -> String {
+    match response.get("action").and_then(serde_json::Value::as_str) {
+        Some("accept") => response
+            .get("content")
+            .and_then(|content| content.get("answer"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| "error: elicitation response is missing the answer".into()),
+        Some("decline" | "cancel") | None => ASK_USER_DECLINED.into(),
+        Some(_) => ASK_USER_DECLINED.into(),
+    }
 }
 
 /// Current context estimate → ACP `usage_update` when the model's window is
@@ -289,6 +356,25 @@ mod tests {
     #[test]
     fn empty_prompt_errors() {
         assert!(prompt_text(&[]).is_err());
+    }
+
+    #[test]
+    fn elicitation_accept_returns_answer_and_cancel_declines() {
+        assert_eq!(
+            answer_from_elicitation(&serde_json::json!({
+                "action": "accept",
+                "content": { "answer": "src/main.rs" }
+            })),
+            "src/main.rs"
+        );
+        assert_eq!(
+            answer_from_elicitation(&serde_json::json!({ "action": "cancel" })),
+            ASK_USER_DECLINED
+        );
+        assert!(answer_from_elicitation(&serde_json::json!({
+            "action": "accept",
+            "content": {}
+        })).starts_with("error:"));
     }
 
     #[test]
