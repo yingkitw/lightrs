@@ -75,6 +75,82 @@ pub(crate) fn resolve_shell_gate(
     }
 }
 
+/// File-mutating tools — every call is gated when an interactive consumer
+/// (TUI or the ACP permission bridge) is attached. Headless runs keep the
+/// old ungated behavior: with nobody to ask, a gate would make headless
+/// read-only.
+pub(crate) const WRITE_TOOLS: &[&str] = &["write_file", "patch_file", "multi_edit"];
+
+/// Human-readable `name path` label for the approval banner. `multi_edit`
+/// lists each target file as its own line so the user sees the full blast
+/// radius before approving.
+pub(crate) fn describe_write(name: &str, args: &str) -> Vec<String> {
+    let parsed: serde_json::Result<serde_json::Value> = serde_json::from_str(args);
+    let Ok(json) = parsed else {
+        return vec![name.to_string()];
+    };
+    if name == "multi_edit" {
+        let paths: Vec<String> = json
+            .get("edits")
+            .and_then(|e| e.as_array())
+            .map(|edits| {
+                edits
+                    .iter()
+                    .filter_map(|e| e.get("path").and_then(|p| p.as_str()))
+                    .map(|p| format!("{name} {p}"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return if paths.is_empty() {
+            vec![name.to_string()]
+        } else {
+            paths
+        };
+    }
+    match json.get("path").and_then(|p| p.as_str()) {
+        Some(path) => vec![format!("{name} {path}")],
+        None => vec![name.to_string()],
+    }
+}
+
+/// One approval prompt per step covering every write/edit call in `calls`,
+/// mirroring `resolve_shell_approvals`. Returns `Ok(None)` when no write
+/// calls exist or no interactive channel is attached (headless pass-through);
+/// `Some(verdict)` applies to all write calls in the batch.
+pub(crate) async fn resolve_write_approvals(
+    calls: &[ToolCall],
+    ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
+) -> Result<Option<bool>> {
+    let writes: Vec<String> = calls
+        .iter()
+        .filter(|c| WRITE_TOOLS.contains(&c.function.name.as_str()))
+        .flat_map(|c| describe_write(&c.function.name, &c.function.arguments))
+        .collect();
+    if writes.is_empty() {
+        return Ok(None);
+    }
+    let Some(tx) = ui_tx else {
+        return Ok(None);
+    };
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    tx.send(AgentEvent::CommandApproval(CommandApproval {
+        commands: writes,
+        reply,
+    }))
+    .map_err(|_| anyhow::anyhow!("ui channel closed"))?;
+    Ok(Some(rx.await.unwrap_or(false)))
+}
+
+/// Per-tool gate applied inside `execute_one_tool_shared`. Non-write tools
+/// and ungated batches (`None`) pass; a denied batch refuses the write.
+pub(crate) fn write_gate_denied(name: &str, verdict: Option<bool>) -> Option<String> {
+    if WRITE_TOOLS.contains(&name) && verdict == Some(false) {
+        Some("error: user denied file write".into())
+    } else {
+        None
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct AskUserArgs {
     question: String,
@@ -277,6 +353,84 @@ mod tests {
             ShellGate::Denied(msg) => assert_eq!(msg, "error: user denied shell command"),
             _ => panic!("expected Denied"),
         }
+    }
+
+    fn write_call(id: &str, name: &str, args: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            call_type: "function".into(),
+            function: FunctionCall {
+                name: name.into(),
+                arguments: args.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn describe_write_shows_path_for_single_file_tools() {
+        assert_eq!(
+            describe_write("write_file", r#"{"path":"src/a.rs","content":"x"}"#),
+            vec!["write_file src/a.rs".to_string()]
+        );
+        assert_eq!(
+            describe_write("patch_file", r#"{"path":"b.rs"}"#),
+            vec!["patch_file b.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn describe_write_lists_every_multi_edit_target() {
+        let args = r#"{"edits":[{"path":"a.rs"},{"path":"b.rs"}]}"#;
+        assert_eq!(
+            describe_write("multi_edit", args),
+            vec!["multi_edit a.rs".to_string(), "multi_edit b.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn describe_write_degrades_to_the_tool_name_on_bad_json() {
+        assert_eq!(describe_write("write_file", "not json"), vec!["write_file".to_string()]);
+    }
+
+    #[test]
+    fn write_gate_denies_only_write_tools_on_reject() {
+        assert!(write_gate_denied("write_file", Some(false)).is_some());
+        assert!(write_gate_denied("patch_file", Some(false)).is_some());
+        assert!(write_gate_denied("multi_edit", Some(false)).is_some());
+        assert!(write_gate_denied("read_file", Some(false)).is_none());
+        assert!(write_gate_denied("write_file", Some(true)).is_none());
+        // Headless pass-through: no verdict means no gate.
+        assert!(write_gate_denied("write_file", None).is_none());
+    }
+
+    #[tokio::test]
+    async fn write_approvals_empty_without_write_calls_or_channel() {
+        let read_only = [write_call("1", "read_file", r#"{"path":"a"}"#)];
+        assert!(resolve_write_approvals(&read_only, None).await.unwrap().is_none());
+        let writes = [write_call("1", "write_file", r#"{"path":"a"}"#)];
+        // Headless: no channel, no gate.
+        assert!(resolve_write_approvals(&writes, None).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn write_approvals_batch_verdict_applies_to_all() {
+        let calls = [
+            write_call("1", "write_file", r#"{"path":"a.rs"}"#),
+            write_call("2", "patch_file", r#"{"path":"b.rs"}"#),
+        ];
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let approve = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(AgentEvent::CommandApproval(req)) => {
+                    assert_eq!(req.commands.len(), 2);
+                    let _ = req.reply.send(true);
+                }
+                _ => panic!("expected CommandApproval"),
+            }
+        });
+        let verdict = resolve_write_approvals(&calls, Some(&tx)).await.unwrap();
+        approve.await.unwrap();
+        assert_eq!(verdict, Some(true));
     }
 
     #[tokio::test]

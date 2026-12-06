@@ -167,10 +167,39 @@ async fn answer_asks_v2(
     connection: ConnectionTo<Client>,
     session_id: schema::SessionId,
     mut cancel: watch::Receiver<bool>,
+    supports_elicitation: bool,
 ) {
-    while let Some(AgentEvent::AskUser(AskUserRequest { question, reply })) = requests.recv().await {
+    while let Some(event) = requests.recv().await {
+        // CommandApproval cannot arrive here: the turn only raises write
+        // approvals on a channel the v2 runner never attaches (see the
+        // SECURITY note at the spawn site).
+        if let AgentEvent::AskUser(AskUserRequest { question, reply }) = event {
+                if !supports_elicitation {
+                    let _ = reply.send(
+                        "error: ask_user needs an interactive TUI or ACP elicitation support"
+                            .to_string(),
+                    );
+                    continue;
+                }
+                answer_one_elicitation_v2(&connection, &session_id, question, reply, &mut cancel)
+                    .await;
+        }
         if *cancel.borrow() {
             break;
+        }
+    }
+}
+
+async fn answer_one_elicitation_v2(
+    connection: &ConnectionTo<Client>,
+    session_id: &schema::SessionId,
+    question: String,
+    reply: tokio::sync::oneshot::Sender<String>,
+    cancel: &mut watch::Receiver<bool>,
+) {
+    {
+        if *cancel.borrow() {
+            return;
         }
         let request = schema::CreateElicitationRequest::new(
             schema::ElicitationFormMode::new(
@@ -183,7 +212,7 @@ async fn answer_asks_v2(
         tokio::pin!(pending);
         let response = tokio::select! {
             response = &mut pending => response,
-            _ = cancel.changed() => break,
+            _ = cancel.changed() => return,
         };
         let answer = match response {
             Ok(response) => serde_json::to_value(response)
@@ -484,12 +513,24 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                             let think_id = schema::MessageId::new("think-1");
                             let mut tool_index = 0u64;
                             let (ask_tx, ask_rx) = mpsc::unbounded_channel();
-                            let ask_task = state.supports_form_elicitation().then(|| {
+                            // Unconditional like v1: write/edit approval
+                            // rides this channel as core `session/request_permission`;
+                            // elicitation stays capability-gated in the bridge.
+                            let elicitation = state.supports_form_elicitation();
+                            let ask_task = {
                                 let conn = task_conn.clone();
                                 let sid = session_id.clone();
                                 let cancel = cancel_rx.clone();
-                                tokio::spawn(answer_asks_v2(ask_rx, conn, sid, cancel))
-                            });
+                                Some(tokio::spawn(answer_asks_v2(
+                                    ask_rx, conn, sid, cancel, elicitation,
+                                )))
+                            };
+                            // SECURITY: v2 write approval is deliberately NOT
+                            // wired — the v2 crate resolves the permission
+                            // response future without a client answer (verdict
+                            // would be an unearned approve). The gate engages
+                            // on the v1 wire only; v2 keeps the pre-gate
+                            // behavior until the crate semantics are sorted.
                             let ask_tx = state.supports_form_elicitation().then_some(ask_tx);
                             let tool_update =
                                 |u: schema::SessionUpdate| -> agent_client_protocol::Result<()> {

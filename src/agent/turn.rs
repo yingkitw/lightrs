@@ -179,6 +179,11 @@ impl Agent {
             let calls = message.tool_calls.clone().unwrap_or_default();
             let shell_verdict =
                 super::approval::resolve_shell_approvals(&calls, &shell_policy, ui_tx).await?;
+            // Write/edit gating rides either consumer: the TUI (ui_tx) or the
+            // ACP permission bridge (ask_tx) — every write_file/patch_file/
+            // multi_edit in the step is approved or denied as one batch.
+            let write_verdict =
+                super::approval::resolve_write_approvals(&calls, ui_tx.or(ask_tx)).await?;
 
             if calls.is_empty() {
                 let mut g = agent.lock().await;
@@ -203,6 +208,7 @@ impl Agent {
                     &call.function.arguments,
                     &call.id,
                     shell_verdict,
+                    write_verdict,
                     cancel.clone(),
                     &mut on,
                     ui_tx,
@@ -465,6 +471,7 @@ async fn execute_one_tool_shared(
     args: &str,
     call_id: &str,
     shell_verdict: Option<bool>,
+    write_verdict: Option<bool>,
     cancel: watch::Receiver<bool>,
     on: &mut (impl FnMut(ObserveEvent<'_>) + Send),
     ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
@@ -486,6 +493,15 @@ async fn execute_one_tool_shared(
             .lock()
             .await
             .record_tool_denial(name, args, call_id, msg);
+        return Ok(());
+    }
+    if let Some(msg) = super::approval::write_gate_denied(name, write_verdict) {
+        audit_denied(workdir, &ctx, ui_tx.is_none(), &msg);
+        on(ObserveEvent::ToolEnd { body: &msg });
+        agent
+            .lock()
+            .await
+            .record_tool_denial(name, args, call_id, &msg);
         return Ok(());
     }
     let bypass =

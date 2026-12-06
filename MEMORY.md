@@ -664,3 +664,30 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 - `exec --jsonl` is a reducer problem, not a print-the-observer problem: aggregate assistant/reasoning deltas into stable synthetic items (`assistant-1`, `reasoning-1`) and emit delta-only `item.updated` values (`delta`, not a cumulative snapshot); `item.completed` carries the full text. Streaming snapshots are quadratic output volume for long turns — do not regress to cumulative updates. Tool rows use monotonic `tool-N` ids; `turn.completed` is the only usage carrier, so scripts do not need provider-specific SSE parsing.
 - ACP `usage_update` means **context-window occupancy**, not cumulative billing. Populate `used` from `estimated_context_tokens` after `refresh_context_estimate()` and `size` from `model_context_window`; omit the update for unknown models instead of inventing a denominator.
 - Emit `usage_update` after both success and failure tails in v1/v2, and also after context-changing non-model operations (`/clear`, `/compact`, `/model`, mode changes) plus session new/load — clients care that context pressure is current even when no model turn ran. Treat notification failure as non-fatal (`eprintln`/drop), never fail the completed prompt because a UI metric could not be delivered. Weak-model turns use the weak model's window as the denominator; fallback retries do not persist beyond the failed step.
+
+## Write/edit approval gate (2026-12-06)
+
+Every `write_file`/`patch_file`/`multi_edit` now prompts approve/reject before
+executing when an interactive consumer is attached. Design notes:
+
+- `resolve_write_approvals` mirrors the shell batch pattern: one prompt per
+  step covering all write calls, verdict applies batch-wide. Headless (no
+  channel) passes through ungated — a gate with nobody to ask would make
+  headless read-only.
+- The gate rides `ui_tx.or(ask_tx)`: TUI reuses the `CommandApproval` banner;
+  ACP v1 bridges to `session/request_permission` (core wire, no capability
+  negotiation needed) inside `answer_asks_v1`, which is now a `match` loop —
+  the old `while let Some(AskUser(..))` pattern would have ENDED the loop on
+  any non-AskUser event.
+- **v2 is deliberately ungated**: the v2 crate resolves the permission
+  response future without any client answer and the verdict comes out an
+  unearned approve — a security hole. Evidence: frame goes out correctly
+  (`session/request_permission` with UUID id), bridge logs verdict true with
+  zero client response. Elicitation roundtrips fine with the same
+  `.block_task()` pattern, so this is permission-specific typed-responder
+  behavior in agent-client-protocol-schema 1.22. v2 runner passes
+  `then_some(ask_tx)` gated on elicitation again — see the SECURITY comment
+  at the spawn site. Revisit when crate semantics are understood.
+- Wire-verified: `tests/acp_e2e.rs` `acp_v1_write_file_requires_permission_and_allow_executes`
+  (file does not exist before approval, lands after) + `..._reject_denies_the_write`
+  (denial reaches the model as the tool result).

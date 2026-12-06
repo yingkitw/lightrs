@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::agent::{Agent, ObserveEvent};
 use crate::config::AppConfig;
-use crate::tui::{AgentEvent, AskUserRequest};
+use crate::tui::{AgentEvent, AskUserRequest, CommandApproval};
 
 const ASK_USER_DECLINED: &str = "(user declined to answer)";
 
@@ -57,13 +57,22 @@ pub async fn run_turn_v1(
     let mut tool_index = 0u64;
     let usage_agent = Arc::clone(&agent);
     let (ask_tx, ask_rx) = mpsc::unbounded_channel();
-    let ask_task = supports_elicitation.then(|| {
+    // The interactive-request channel is unconditional: write/edit approval
+    // rides it as `session/request_permission` (core ACP), while `ask_user`
+    // elicitation stays gated on the advertised capability inside the bridge.
+    let ask_task = {
         let conn = connection.clone();
         let sid = session_id.clone();
         let cancel = cancel.clone();
-        tokio::spawn(answer_asks_v1(ask_rx, conn, sid, cancel))
-    });
-    let ask_tx = supports_elicitation.then_some(ask_tx);
+        Some(tokio::spawn(answer_asks_v1(
+            ask_rx,
+            conn,
+            sid,
+            cancel,
+            supports_elicitation,
+        )))
+    };
+    let ask_tx = Some(ask_tx);
     let result = Agent::run_user_turn_shared_with_ask(
         agent,
         user_text,
@@ -148,10 +157,85 @@ async fn answer_asks_v1(
     connection: ConnectionTo<Client>,
     session_id: SessionId,
     mut cancel: watch::Receiver<bool>,
+    supports_elicitation: bool,
 ) {
-    while let Some(AgentEvent::AskUser(AskUserRequest { question, reply })) = requests.recv().await {
+    while let Some(event) = requests.recv().await {
+        match event {
+            AgentEvent::CommandApproval(CommandApproval { commands, reply }) => {
+                let allow = ask_permission_v1(&connection, &session_id, &commands, &mut cancel).await;
+                let _ = reply.send(allow);
+            }
+            AgentEvent::AskUser(AskUserRequest { question, reply }) => {
+                if !supports_elicitation {
+                    let _ = reply.send(
+                        "error: ask_user needs an interactive TUI or ACP elicitation support"
+                            .to_string(),
+                    );
+                    continue;
+                }
+                answer_one_elicitation(&connection, &session_id, question, reply, &mut cancel)
+                    .await;
+            }
+            _ => {}
+        }
         if *cancel.borrow() {
             break;
+        }
+    }
+}
+
+/// `session/request_permission` roundtrip for one batch of write/edit
+/// operations. Any wire error, cancellation, or non-allow selection denies —
+/// the gate fails closed.
+async fn ask_permission_v1(
+    connection: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    commands: &[String],
+    cancel: &mut watch::Receiver<bool>,
+) -> bool {
+    use agent_client_protocol::v1::schema::{
+        PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest,
+    };
+    let title = commands.join("\n");
+    let request = RequestPermissionRequest::new(
+        session_id.clone(),
+        ToolCallUpdate::new(
+            "lightrs-write-approval",
+            ToolCallUpdateFields::new()
+                .kind(ToolKind::Edit)
+                .title(title),
+        ),
+        vec![
+            PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+        ],
+    );
+    let pending = connection.send_request(request).block_task();
+    tokio::pin!(pending);
+    let response = tokio::select! {
+        response = &mut pending => response,
+        _ = cancel.changed() => return false,
+    };
+    match response {
+        Ok(response) => matches!(
+            response.outcome,
+            RequestPermissionOutcome::Selected(ref selected)
+                if selected.option_id.0.as_ref() == "allow"
+        ),
+        Err(_) => false,
+    }
+}
+
+async fn answer_one_elicitation(
+    connection: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    question: String,
+    reply: tokio::sync::oneshot::Sender<String>,
+    cancel: &mut watch::Receiver<bool>,
+) {
+    {
+        if *cancel.borrow() {
+            return;
         }
         let request = agent_client_protocol::v1::schema::CreateElicitationRequest::new(
             agent_client_protocol::v1::schema::ElicitationFormMode::new(
@@ -167,7 +251,7 @@ async fn answer_asks_v1(
         tokio::pin!(pending);
         let response = tokio::select! {
             response = &mut pending => response,
-            _ = cancel.changed() => break,
+            _ = cancel.changed() => return,
         };
         let answer = match response {
             Ok(response) => serde_json::to_value(response)

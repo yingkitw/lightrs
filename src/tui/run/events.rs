@@ -109,7 +109,7 @@ pub(crate) fn handle_agent_event(
         }
         AgentEvent::CommandApproval(req) => {
             app.pending_approval = Some(req);
-            app.status = "approve shell command".into();
+            app.status = "approve or deny (y/n)".into();
             true
         }
         AgentEvent::AskUser(req) => {

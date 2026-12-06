@@ -409,6 +409,120 @@ fn acp_v2_ask_user_round_trips_through_form_elicitation() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+fn write_prompt_fixture() -> (Vec<String>, serde_json::Value) {
+    let write_args = serde_json::json!({"path":"out.txt","content":"hello"}).to_string();
+    (
+        vec![
+            sse_calls(&[("call-1", "write_file", &write_args)]),
+            sse_text("wrote it"),
+        ],
+        serde_json::json!({"type":"text","text":"write out.txt"}),
+    )
+}
+
+#[test]
+fn acp_v1_write_file_requires_permission_and_allow_executes() {
+    let home = tmp("v1-perm-allow");
+    let (bodies, prompt) = write_prompt_fixture();
+    let (base, _reqs) = serve_bodies(bodies);
+    let mut acp = Acp::spawn(&home, &base, &[]);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":1,"clientCapabilities":{}}
+    }));
+    acp.wait(|m| m["id"] == 0);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"session/new",
+        "params":{"cwd":home,"mcpServers":[]}
+    }));
+    let new = acp.wait(|m| m["id"] == 1);
+    let sid = new["result"]["sessionId"].as_str().unwrap();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[prompt]}
+    }));
+    // The write must NOT execute before the client answers: the permission
+    // request arrives first, carrying the batch description and options.
+    let perm = acp.wait(|m| m["method"] == "session/request_permission");
+    let title = perm["params"]["toolCall"]["title"].as_str().unwrap_or("");
+    assert!(title.contains("write_file out.txt"), "title: {title}");
+    let kinds: Vec<&str> = perm["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"allow_once") && kinds.contains(&"reject_once"));
+    assert!(
+        !home.join("out.txt").exists(),
+        "write executed before approval"
+    );
+    let allow_id = perm["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "allow_once")
+        .unwrap()["optionId"]
+        .clone();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":perm["id"],
+        "result":{"outcome":{"outcome":"selected","optionId":allow_id}}
+    }));
+    let frames = acp.drain_until(|m| m["id"] == 2);
+    assert_eq!(frames.last().unwrap()["result"]["stopReason"], "end_turn");
+    assert_eq!(
+        std::fs::read_to_string(home.join("out.txt")).unwrap(),
+        "hello",
+        "approved write lands on disk"
+    );
+    let _ = acp.child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn acp_v1_write_file_reject_denies_the_write() {
+    let home = tmp("v1-perm-reject");
+    let (bodies, prompt) = write_prompt_fixture();
+    let (base, _reqs) = serve_bodies(bodies);
+    let mut acp = Acp::spawn(&home, &base, &[]);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":1,"clientCapabilities":{}}
+    }));
+    acp.wait(|m| m["id"] == 0);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"session/new",
+        "params":{"cwd":home,"mcpServers":[]}
+    }));
+    let new = acp.wait(|m| m["id"] == 1);
+    let sid = new["result"]["sessionId"].as_str().unwrap();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[prompt]}
+    }));
+    let perm = acp.wait(|m| m["method"] == "session/request_permission");
+    let reject_id = perm["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "reject_once")
+        .unwrap()["optionId"]
+        .clone();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":perm["id"],
+        "result":{"outcome":{"outcome":"selected","optionId":reject_id}}
+    }));
+    let frames = acp.drain_until(|m| m["id"] == 2);
+    assert!(
+        frames.iter().any(|m| m["params"]["update"]["title"]
+            .as_str().unwrap_or("").contains("user denied file write")),
+        "denial should reach the model as the tool result: {frames:?}"
+    );
+    assert!(!home.join("out.txt").exists(), "rejected write must not land");
+    let _ = acp.child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn acp_v1_session_load_replays_and_restores_context() {
     let home = tmp("v1-load");
