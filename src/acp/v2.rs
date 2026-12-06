@@ -170,10 +170,13 @@ async fn answer_asks_v2(
     supports_elicitation: bool,
 ) {
     while let Some(event) = requests.recv().await {
-        // CommandApproval cannot arrive here: the turn only raises write
-        // approvals on a channel the v2 runner never attaches (see the
-        // SECURITY note at the spawn site).
-        if let AgentEvent::AskUser(AskUserRequest { question, reply }) = event {
+        match event {
+            AgentEvent::WriteApproval(crate::tui::WriteApproval { commands, reply }) => {
+                let verdict =
+                    ask_permission_v2(&connection, &session_id, &commands, &mut cancel).await;
+                let _ = reply.send(verdict);
+            }
+            AgentEvent::AskUser(AskUserRequest { question, reply }) => {
                 if !supports_elicitation {
                     let _ = reply.send(
                         "error: ask_user needs an interactive TUI or ACP elicitation support"
@@ -183,10 +186,54 @@ async fn answer_asks_v2(
                 }
                 answer_one_elicitation_v2(&connection, &session_id, question, reply, &mut cancel)
                     .await;
+            }
+            _ => {}
         }
         if *cancel.borrow() {
             break;
         }
+    }
+}
+
+/// v2 permission roundtrip mirroring v1: three options, any error,
+/// cancellation, or non-allow selection denies — the gate fails closed.
+async fn ask_permission_v2(
+    connection: &ConnectionTo<Client>,
+    session_id: &schema::SessionId,
+    commands: &[String],
+    cancel: &mut watch::Receiver<bool>,
+) -> crate::tui::WriteVerdict {
+    let title = commands.join("\n");
+    let request = schema::RequestPermissionRequest::new(
+        session_id.clone(),
+        title,
+        vec![
+            schema::PermissionOption::new("allow", "Allow once", schema::PermissionOptionKind::AllowOnce),
+            schema::PermissionOption::new("always", "Always allow", schema::PermissionOptionKind::AllowAlways),
+            schema::PermissionOption::new("reject", "Reject", schema::PermissionOptionKind::RejectOnce),
+        ],
+    );
+    let pending = connection.send_request(request).block_task();
+    tokio::pin!(pending);
+    let response = tokio::select! {
+        response = &mut pending => response,
+        _ = cancel.changed() => return crate::tui::WriteVerdict::Denied,
+    };
+    match response {
+        Ok(response) => match response.outcome {
+            schema::RequestPermissionOutcome::Selected(ref selected)
+                if selected.option_id.0.as_ref() == "allow" =>
+            {
+                crate::tui::WriteVerdict::Once
+            }
+            schema::RequestPermissionOutcome::Selected(ref selected)
+                if selected.option_id.0.as_ref() == "always" =>
+            {
+                crate::tui::WriteVerdict::Always
+            }
+            _ => crate::tui::WriteVerdict::Denied,
+        },
+        Err(_) => crate::tui::WriteVerdict::Denied,
     }
 }
 
@@ -525,13 +572,7 @@ pub async fn serve(cfg: AppConfig) -> Result<()> {
                                     ask_rx, conn, sid, cancel, elicitation,
                                 )))
                             };
-                            // SECURITY: v2 write approval is deliberately NOT
-                            // wired — the v2 crate resolves the permission
-                            // response future without a client answer (verdict
-                            // would be an unearned approve). The gate engages
-                            // on the v1 wire only; v2 keeps the pre-gate
-                            // behavior until the crate semantics are sorted.
-                            let ask_tx = state.supports_form_elicitation().then_some(ask_tx);
+                            let ask_tx = Some(ask_tx);
                             let tool_update =
                                 |u: schema::SessionUpdate| -> agent_client_protocol::Result<()> {
                                     send_update(&task_conn, &session_id, u)

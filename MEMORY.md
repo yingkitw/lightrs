@@ -679,15 +679,18 @@ executing when an interactive consumer is attached. Design notes:
   negotiation needed) inside `answer_asks_v1`, which is now a `match` loop —
   the old `while let Some(AskUser(..))` pattern would have ENDED the loop on
   any non-AskUser event.
-- **v2 is deliberately ungated**: the v2 crate resolves the permission
-  response future without any client answer and the verdict comes out an
-  unearned approve — a security hole. Evidence: frame goes out correctly
-  (`session/request_permission` with UUID id), bridge logs verdict true with
-  zero client response. Elicitation roundtrips fine with the same
-  `.block_task()` pattern, so this is permission-specific typed-responder
-  behavior in agent-client-protocol-schema 1.22. v2 runner passes
-  `then_some(ask_tx)` gated on elicitation again — see the SECURITY comment
-  at the spawn site. Revisit when crate semantics are understood.
+- **v2 is gated identically to v1** (corrected 2026-12-06, same day):
+  an earlier version of this entry claimed the v2 crate fabricates permission
+  responses — that was a misdiagnosis. The real bug was in the e2e test:
+  v2 `state_update` frames are internally tagged (`state` is a FLAT string,
+  stop reason flattened as a sibling), and the test's terminal predicate
+  indexed nested `type` objects that never exist on the wire. The permission
+  wait had already matched and the test HAD answered — verdict true was
+  legitimate. Lesson: `drain_until` forgivingly returns on timeout, so the
+  v2 elicitation test passed for weeks with a predicate that never matched;
+  strict `wait` on the terminal condition is the honest choice. Verified by
+  `acp_v2_write_file_requires_permission` — file absent before approval,
+  present after.
 - Wire-verified: `tests/acp_e2e.rs` `acp_v1_write_file_requires_permission_and_allow_executes`
   (file does not exist before approval, lands after) + `..._reject_denies_the_write`
   (denial reaches the model as the tool result).
@@ -705,3 +708,7 @@ ACP `allow_always` wire option maps to the same verdict — the client needs
 zero changes since it renders wire options generically. e2e proof pattern:
 `acp_v1_write_always_allow_skips_later_prompts` — two sequential write turns
 in one session, assert zero permission frames on the second.
+
+- **Audit: streaming copy beats read+write for restores** (2026-12-07): `backup::restore_from_backup` read the whole `.bak` into a String then wrote it back — a workdir-controlled unbounded allocation, and UTF-8 validation would have failed any non-text snapshot. `fs::copy` streams, restores byte-exact, and is fewer lines. When a file move/copy is the actual operation, never round-trip through memory "for validation" unless the format genuinely requires it.
+- **Audit: cap reads of files shell output can influence** (2026-12-07): the persistent-cwd capture file (`.lightrs/.run-cwd-*`) is written by `printf %s "$PWD"` appended to the user command — but the command itself can write anything to `.lightrs/` first, so the capture is workdir-controlled input and takes the bounded-read rule. `read_to_string_capped` at PATH_MAX scale (8 KiB) — over-cap simply fails the `is_dir` check, no behavior change for real paths.
+- **Shell working-directory note for agents** (2026-12-07): when a task spans the lightrs/lightdesktop repo pair, never rely on `cd` persisting between separate shell invocations — pin the absolute path in every command. Several commands in this session silently ran against the wrong repo (wrong-TODO read, clippy "no such feature acp-v2") before being caught.

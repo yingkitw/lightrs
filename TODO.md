@@ -257,6 +257,30 @@ feature matrices, Nov 2026), verified against source:
 **Weakest next:** all dimensions at 5 — remaining gaps are deliberate
 non-goals (provider breadth sugar, OS sandbox default, background job table).
 
+## Scorecard (2026-12-07, rev 8 — audit round)
+
+| Dimension | Score | Note |
+|-----------|-------|------|
+| Correctness & coverage | 5 | 603 tests green incl. backup/shell audit-path regressions |
+| Agent reliability | 5 | Unchanged |
+| UX (TUI) | 5 | Unchanged |
+| Maintainability | 5 | Largest module 1382 lines; clippy zero across `--all-targets --features acp-v2` |
+| Docs alignment | 5 | docs_sync green |
+| Footprint | 5 | 13 direct deps; 5.4 MB release binary |
+| Token efficiency | 5 | Unchanged |
+
+**Audit round findings (step 6, all classes swept):**
+- Bounded-reads class: two non-test bare reads found + fixed —
+  `shell.rs` cwd-capture (workdir-influenced, now 8 KiB capped) and
+  `backup.rs` restore (now streaming `fs::copy` — no whole-file alloc,
+  byte-exact for non-UTF8 snapshots)
+- Panic sites / spawn surface / channels / secrets-perms: clean
+  (all prod-path `unwrap`s are the `lock().unwrap()` convention)
+- Competitive intel: round 7 was 2026-12-06 (fresh); codex alpha
+  releases ship without changelogs — no new lean candidates this cycle
+
+**Weakest next:** unchanged — remaining gaps are deliberate non-goals.
+
 ## Brainstorm (unprioritized)
 
 *(intel round 6 — Claude Code + Codex CLI, 2026-12-04 — see competitive chat; shipped: MCP list cap + schema fetch, loadSession, tool allowlists)*

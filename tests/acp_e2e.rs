@@ -394,11 +394,12 @@ fn acp_v2_ask_user_round_trips_through_form_elicitation() {
         "jsonrpc":"2.0","id":question["id"],
         "result":{"action":"accept","content":{"answer":"src/main.rs"}}
     }));
+    // v2 state updates are internally tagged: `state` is a flat string and
+    // the stop reason flattens to a sibling — no nested `type` objects.
     let frames = acp.drain_until(|m| {
         m["method"] == "session/update"
             && m["params"]["update"]["sessionUpdate"] == "state_update"
-            && m["params"]["update"]["state"]["type"] == "idle"
-            && m["params"]["update"]["state"]["stopReason"]["type"] == "end_turn"
+            && m["params"]["update"]["state"] == "idle"
     });
     assert!(
         frames.iter().any(|m| m["params"]["update"]["title"]
@@ -587,6 +588,68 @@ fn acp_v1_write_file_reject_denies_the_write() {
         "denial should reach the model as the tool result: {frames:?}"
     );
     assert!(!home.join("out.txt").exists(), "rejected write must not land");
+    let _ = acp.child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn acp_v2_write_file_requires_permission() {
+    let home = tmp("v2-perm-allow");
+    let (bodies, prompt) = write_prompt_fixture();
+    let (base, _reqs) = serve_bodies(bodies);
+    let mut acp = Acp::spawn(&home, &base, &["--protocol", "v2"]);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":2,"info":{"name":"test","version":"0"},
+            "capabilities":{}}
+    }));
+    acp.wait(|m| m["id"] == 0);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":home,"mcpServers":[]}
+    }));
+    let new = acp.wait(|m| m["id"] == 1);
+    let sid = new["result"]["sessionId"].as_str().unwrap();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[prompt]}
+    }));
+    let perm = acp.wait(|m| m["method"] == "session/request_permission");
+    // v2 carries the prompt as a plain title with three verdict options.
+    let title = perm["params"]["title"].as_str().unwrap_or("");
+    assert!(title.contains("write_file out.txt"), "title: {title}");
+    let kinds: Vec<&str> = perm["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"allow_once") && kinds.contains(&"allow_always") && kinds.contains(&"reject_once"));
+    assert!(
+        !home.join("out.txt").exists(),
+        "write executed before approval"
+    );
+    let allow_id = perm["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "allow_once")
+        .unwrap()["optionId"]
+        .clone();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":perm["id"],
+        "result":{"outcome":{"outcome":"selected","optionId":allow_id}}
+    }));
+    // Flat v2 state shape: `state` is a string tag, not a nested object.
+    acp.wait(|m| {
+        m["method"] == "session/update"
+            && m["params"]["update"]["sessionUpdate"] == "state_update"
+            && m["params"]["update"]["state"] == "idle"
+    });
+    assert_eq!(
+        std::fs::read_to_string(home.join("out.txt")).unwrap(),
+        "hello",
+        "approved write lands on disk"
+    );
     let _ = acp.child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -136,12 +136,14 @@ pub fn restore_from_backup(workdir: &Path, rel: &str) -> Result<String> {
     let Some(backup) = latest_backup_for_rel(workdir, rel)? else {
         bail!("no backup for `{rel}`");
     };
-    let body = fs::read_to_string(&backup).with_context(|| backup.display().to_string())?;
+    // Stream the copy rather than read_to_string+write: no whole-file
+    // allocation, and binary backups restore byte-exact (a UTF-8 read
+    // would have failed them outright).
     let dest = crate::config::resolve_work_output_path(workdir, Path::new(rel))?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).with_context(|| parent.display().to_string())?;
     }
-    fs::write(&dest, body.as_bytes()).with_context(|| dest.display().to_string())?;
+    fs::copy(&backup, &dest).with_context(|| dest.display().to_string())?;
     Ok(format!("restored `{rel}` from {}", backup.display()))
 }
 

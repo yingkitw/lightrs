@@ -180,7 +180,9 @@ pub fn run_command_session(
         true, // validation ran on the original text above; the spawn is wrapped
         cancel,
     );
-    if let Ok(cwd) = std::fs::read_to_string(&capture) {
+    // The capture file is written inside the workdir by shell text the
+    // command can influence — cap the read (PATH_MAX scale is generous).
+    if let Some(cwd) = super::read_to_string_capped(&capture, 8 * 1024) {
         let cwd = std::path::PathBuf::from(cwd.trim());
         if cwd.is_dir() {
             *cell.lock().unwrap() = Some(cwd);

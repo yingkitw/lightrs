@@ -502,7 +502,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn write_approval_keys_resolve_verdicts() {
         for (code, want) in [
             (KeyCode::Char('y'), crate::tui::WriteVerdict::Once),
