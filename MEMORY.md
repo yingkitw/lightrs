@@ -691,3 +691,17 @@ executing when an interactive consumer is attached. Design notes:
 - Wire-verified: `tests/acp_e2e.rs` `acp_v1_write_file_requires_permission_and_allow_executes`
   (file does not exist before approval, lands after) + `..._reject_denies_the_write`
   (denial reaches the model as the tool result).
+
+## Approval memory pattern (2026-12-06)
+
+Session approval memory lives on the `Agent` (`writes_always_approved` flag),
+not in the bridges — one memory serves TUI and ACP uniformly, and the turn
+loop consults it before prompting. Verdict channels must be three-way enums
+(`WriteVerdict::Once/Always/Denied`), not bools — bool cannot express
+"approve this batch and remember". Write approvals use a separate
+`AgentEvent::WriteApproval`/`pending_write_approval` lane from shell
+`CommandApproval` because the interaction shapes differ (y/n/a vs y/n).
+ACP `allow_always` wire option maps to the same verdict — the client needs
+zero changes since it renders wire options generically. e2e proof pattern:
+`acp_v1_write_always_allow_skips_later_prompts` — two sequential write turns
+in one session, assert zero permission frames on the second.

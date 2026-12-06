@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::agent::{Agent, ObserveEvent};
 use crate::config::AppConfig;
-use crate::tui::{AgentEvent, AskUserRequest, CommandApproval};
+use crate::tui::{AgentEvent, AskUserRequest, WriteApproval, WriteVerdict};
 
 const ASK_USER_DECLINED: &str = "(user declined to answer)";
 
@@ -161,9 +161,10 @@ async fn answer_asks_v1(
 ) {
     while let Some(event) = requests.recv().await {
         match event {
-            AgentEvent::CommandApproval(CommandApproval { commands, reply }) => {
-                let allow = ask_permission_v1(&connection, &session_id, &commands, &mut cancel).await;
-                let _ = reply.send(allow);
+            AgentEvent::WriteApproval(WriteApproval { commands, reply }) => {
+                let verdict =
+                    ask_permission_v1(&connection, &session_id, &commands, &mut cancel).await;
+                let _ = reply.send(verdict);
             }
             AgentEvent::AskUser(AskUserRequest { question, reply }) => {
                 if !supports_elicitation {
@@ -192,7 +193,7 @@ async fn ask_permission_v1(
     session_id: &SessionId,
     commands: &[String],
     cancel: &mut watch::Receiver<bool>,
-) -> bool {
+) -> WriteVerdict {
     use agent_client_protocol::v1::schema::{
         PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest,
     };
@@ -206,7 +207,8 @@ async fn ask_permission_v1(
                 .title(title),
         ),
         vec![
-            PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("allow", "Allow once", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("always", "Always allow", PermissionOptionKind::AllowAlways),
             PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
         ],
     );
@@ -214,15 +216,23 @@ async fn ask_permission_v1(
     tokio::pin!(pending);
     let response = tokio::select! {
         response = &mut pending => response,
-        _ = cancel.changed() => return false,
+        _ = cancel.changed() => return WriteVerdict::Denied,
     };
     match response {
-        Ok(response) => matches!(
-            response.outcome,
+        Ok(response) => match response.outcome {
             RequestPermissionOutcome::Selected(ref selected)
-                if selected.option_id.0.as_ref() == "allow"
-        ),
-        Err(_) => false,
+                if selected.option_id.0.as_ref() == "allow" =>
+            {
+                WriteVerdict::Once
+            }
+            RequestPermissionOutcome::Selected(ref selected)
+                if selected.option_id.0.as_ref() == "always" =>
+            {
+                WriteVerdict::Always
+            }
+            _ => WriteVerdict::Denied,
+        },
+        Err(_) => WriteVerdict::Denied,
     }
 }
 

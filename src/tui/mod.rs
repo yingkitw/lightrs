@@ -10,7 +10,9 @@ mod mentions;
 mod slash;
 mod ui;
 
-pub use app::{AgentEvent, App, AskUserRequest, CommandApproval, RunState};
+pub use app::{
+    AgentEvent, App, AskUserRequest, CommandApproval, RunState, WriteApproval, WriteVerdict,
+};
 pub use run::run; // synchronous TUI entry
 pub use ui::draw;
 

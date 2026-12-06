@@ -112,6 +112,11 @@ pub(crate) fn handle_agent_event(
             app.status = "approve or deny (y/n)".into();
             true
         }
+        AgentEvent::WriteApproval(req) => {
+            app.pending_write_approval = Some(req);
+            app.status = "approve write (y/n, a=always)".into();
+            true
+        }
         AgentEvent::AskUser(req) => {
             app.status = format!("model asks: {} — type answer, Esc declines", req.question);
             app.pending_ask = Some(req);

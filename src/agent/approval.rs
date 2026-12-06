@@ -4,7 +4,7 @@ use tokio::sync::{mpsc, watch};
 use crate::chat::ToolCall;
 use crate::provider::INTERRUPTED;
 use crate::tools::{ShellPolicy, ToolOutcome, command_for_approval};
-use crate::tui::{AgentEvent, AskUserRequest, CommandApproval};
+use crate::tui::{AgentEvent, AskUserRequest, CommandApproval, WriteApproval, WriteVerdict};
 
 /// Result of shell gating before `execute_tool`.
 pub(crate) enum ShellGate {
@@ -120,7 +120,7 @@ pub(crate) fn describe_write(name: &str, args: &str) -> Vec<String> {
 pub(crate) async fn resolve_write_approvals(
     calls: &[ToolCall],
     ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
-) -> Result<Option<bool>> {
+) -> Result<Option<WriteVerdict>> {
     let writes: Vec<String> = calls
         .iter()
         .filter(|c| WRITE_TOOLS.contains(&c.function.name.as_str()))
@@ -133,18 +133,19 @@ pub(crate) async fn resolve_write_approvals(
         return Ok(None);
     };
     let (reply, rx) = tokio::sync::oneshot::channel();
-    tx.send(AgentEvent::CommandApproval(CommandApproval {
+    tx.send(AgentEvent::WriteApproval(WriteApproval {
         commands: writes,
         reply,
     }))
     .map_err(|_| anyhow::anyhow!("ui channel closed"))?;
-    Ok(Some(rx.await.unwrap_or(false)))
+    // Dropped channel fails closed, same as shell.
+    Ok(Some(rx.await.unwrap_or(WriteVerdict::Denied)))
 }
 
 /// Per-tool gate applied inside `execute_one_tool_shared`. Non-write tools
 /// and ungated batches (`None`) pass; a denied batch refuses the write.
-pub(crate) fn write_gate_denied(name: &str, verdict: Option<bool>) -> Option<String> {
-    if WRITE_TOOLS.contains(&name) && verdict == Some(false) {
+pub(crate) fn write_gate_denied(name: &str, verdict: Option<WriteVerdict>) -> Option<String> {
+    if WRITE_TOOLS.contains(&name) && verdict == Some(WriteVerdict::Denied) {
         Some("error: user denied file write".into())
     } else {
         None
@@ -394,11 +395,12 @@ mod tests {
 
     #[test]
     fn write_gate_denies_only_write_tools_on_reject() {
-        assert!(write_gate_denied("write_file", Some(false)).is_some());
-        assert!(write_gate_denied("patch_file", Some(false)).is_some());
-        assert!(write_gate_denied("multi_edit", Some(false)).is_some());
-        assert!(write_gate_denied("read_file", Some(false)).is_none());
-        assert!(write_gate_denied("write_file", Some(true)).is_none());
+        assert!(write_gate_denied("write_file", Some(WriteVerdict::Denied)).is_some());
+        assert!(write_gate_denied("patch_file", Some(WriteVerdict::Denied)).is_some());
+        assert!(write_gate_denied("multi_edit", Some(WriteVerdict::Denied)).is_some());
+        assert!(write_gate_denied("read_file", Some(WriteVerdict::Denied)).is_none());
+        assert!(write_gate_denied("write_file", Some(WriteVerdict::Once)).is_none());
+        assert!(write_gate_denied("write_file", Some(WriteVerdict::Always)).is_none());
         // Headless pass-through: no verdict means no gate.
         assert!(write_gate_denied("write_file", None).is_none());
     }
@@ -421,16 +423,30 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let approve = tokio::spawn(async move {
             match rx.recv().await {
-                Some(AgentEvent::CommandApproval(req)) => {
+                Some(AgentEvent::WriteApproval(req)) => {
                     assert_eq!(req.commands.len(), 2);
-                    let _ = req.reply.send(true);
+                    let _ = req.reply.send(WriteVerdict::Once);
                 }
-                _ => panic!("expected CommandApproval"),
+                _ => panic!("expected WriteApproval"),
             }
         });
         let verdict = resolve_write_approvals(&calls, Some(&tx)).await.unwrap();
         approve.await.unwrap();
-        assert_eq!(verdict, Some(true));
+        assert_eq!(verdict, Some(WriteVerdict::Once));
+    }
+
+    #[tokio::test]
+    async fn write_approvals_dropped_channel_fails_closed() {
+        let calls = [write_call("1", "write_file", r#"{"path":"a.rs"}"#)];
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let dropper = tokio::spawn(async move {
+            if let Some(AgentEvent::WriteApproval(req)) = rx.recv().await {
+                drop(req.reply); // bridge died mid-flight
+            }
+        });
+        let verdict = resolve_write_approvals(&calls, Some(&tx)).await.unwrap();
+        dropper.await.unwrap();
+        assert_eq!(verdict, Some(WriteVerdict::Denied));
     }
 
     #[tokio::test]

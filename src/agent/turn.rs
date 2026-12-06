@@ -182,8 +182,18 @@ impl Agent {
             // Write/edit gating rides either consumer: the TUI (ui_tx) or the
             // ACP permission bridge (ask_tx) — every write_file/patch_file/
             // multi_edit in the step is approved or denied as one batch.
-            let write_verdict =
-                super::approval::resolve_write_approvals(&calls, ui_tx.or(ask_tx)).await?;
+            // An `Always` verdict flips the session memory so later steps
+            // skip the prompt — the approval-fatigue escape hatch.
+            let write_verdict = if agent.lock().await.writes_always_approved {
+                None
+            } else {
+                let verdict =
+                    super::approval::resolve_write_approvals(&calls, ui_tx.or(ask_tx)).await?;
+                if verdict == Some(crate::tui::WriteVerdict::Always) {
+                    agent.lock().await.writes_always_approved = true;
+                }
+                verdict
+            };
 
             if calls.is_empty() {
                 let mut g = agent.lock().await;
@@ -471,7 +481,7 @@ async fn execute_one_tool_shared(
     args: &str,
     call_id: &str,
     shell_verdict: Option<bool>,
-    write_verdict: Option<bool>,
+    write_verdict: Option<crate::tui::WriteVerdict>,
     cancel: watch::Receiver<bool>,
     on: &mut (impl FnMut(ObserveEvent<'_>) + Send),
     ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,

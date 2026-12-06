@@ -204,6 +204,59 @@
 
 **Weakest next:** same non-goals unless requested; desktop charter closes v2 resume/initialize/smoke loop (2026-12-04).
 
+## Competitive analysis round 7 (2026-12-06 — detailed)
+
+Matrix vs opencode 2.x / crush / goose / codex CLI (agentpedia + ryanalberts
+feature matrices, Nov 2026), verified against source:
+
+| Capability | opencode | crush | goose | codex | lightrs |
+|---|---|---|---|---|---|
+| MCP | yes | yes | yes | yes | yes |
+| Sub-agents | yes | n/s | n/s | yes | yes (`spawn_agent`) |
+| Plan/read-only mode | yes | n/s | n/s | yes | yes (`/plan`, ACP modes) |
+| Permission prompts | yes, fine-grained | yes | 4 modes + per-tool rules | yes, sandbox-tiered | yes — shell + write batch (2026-12-06) |
+| AGENTS.md load | yes | yes | yes | yes | yes (8 filenames + rule dirs) |
+| Skills | yes | yes | n/s | yes | yes (`lightrs add`) |
+| LSP | no | yes | no | no | yes |
+| Headless/SDK | SDK | n/s | ACP | yes | `exec --jsonl` + ACP v1/v2 |
+| Client/server split | yes | no | partial | yes | yes (acp subprocess model) |
+| Providers | 75+ | multi | 85+ | OpenAI-first | 3 presets + any OpenAI-compatible |
+| OS sandbox | partial | no | partial | yes (default) | workspace-confine + Linux bwrap |
+| Auto-commit | no | no | no | no | no (deliberate — aider-only feature) |
+| Release footprint | bun runtime | Go binary | large | large Rust | **5.4 MB single binary** |
+| Formal verification | no | no | no | no | yes (`verify::` proofs) |
+
+**Honest gaps ranked by user impact:**
+
+1. **Approval fatigue / no approval memory** — every write batch prompts
+   (gate added 2026-12-06). Goose's smart-approval modes and opencode's
+   fine-grained permissions exist because naive always-ask trains users to
+   approve blindly or abandon the gate. No competitor ships always-ask
+   without a remember mechanism. → implemented this round (session
+   always-allow).
+2. **Provider preset breadth** — 75+/85+ vs 3 presets. Low real impact:
+   `--base-url` covers any OpenAI-compatible endpoint; presets are sugar.
+   Deliberate non-goal unless requested.
+3. **OS-level sandbox default** (codex's bet) — bwrap exists on Linux;
+   macOS seatbelt not wired. Deliberate non-goal per lightweight charter.
+4. **Background sub-agents / timeout→background** — opencode 2.3 job-table
+   machinery. Already recorded as deliberate non-goal below.
+
+## Scorecard (2026-12-06, rev 7)
+
+| Dimension | Score | Note |
+|-----------|-------|------|
+| Correctness & coverage | 5 | 540 lib + 9 acp_e2e incl. wire-verified permission roundtrips (physical disk state before/after approval) |
+| Agent reliability | 5 | Write gate cannot execute pre-approval (e2e-pinned); fail-closed on wire error/cancel/dropped channel |
+| UX (TUI) | 5 | Fixed this round: session always-allow — TUI `a` key, ACP `allow_always` wire option, agent-side memory; `acp_v1_write_always_allow_skips_later_prompts` e2e proves the second write never prompts |
+| Maintainability | 5 | Largest module 1382 lines (`tui/slash`); clippy zero |
+| Docs alignment | 5 | docs_sync green across repo pair |
+| Footprint | 5 | 5.4 MB release binary; smallest in matrix by an order of magnitude |
+| Token efficiency | 5 | Unchanged |
+
+**Weakest next:** all dimensions at 5 — remaining gaps are deliberate
+non-goals (provider breadth sugar, OS sandbox default, background job table).
+
 ## Brainstorm (unprioritized)
 
 *(intel round 6 — Claude Code + Codex CLI, 2026-12-04 — see competitive chat; shipped: MCP list cap + schema fetch, loadSession, tool allowlists)*

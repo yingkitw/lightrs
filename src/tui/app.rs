@@ -28,6 +28,24 @@ pub struct CommandApproval {
     pub reply: tokio::sync::oneshot::Sender<bool>,
 }
 
+/// Verdict for a write/edit approval batch. `Always` additionally flips the
+/// agent's session memory so later write steps skip the prompt entirely —
+/// the goose/opencode-style approval escape hatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteVerdict {
+    Once,
+    Always,
+    Denied,
+}
+
+/// Write/edit approval — separate from shell `CommandApproval` because the
+/// verdict is three-way (y/n/a) rather than boolean.
+pub struct WriteApproval {
+    /// Every write/edit target in the step — one prompt covers all.
+    pub commands: Vec<String>,
+    pub reply: tokio::sync::oneshot::Sender<WriteVerdict>,
+}
+
 /// Model-initiated `ask_user` — the next Enter submits the answer, not a turn.
 pub struct AskUserRequest {
     pub question: String,
@@ -44,6 +62,8 @@ pub enum AgentEvent {
     Progress(String),
     /// TUI must approve/deny before the agent continues this shell command.
     CommandApproval(CommandApproval),
+    /// TUI must approve/deny/always before the agent writes files.
+    WriteApproval(WriteApproval),
     /// Model asked a question; next submitted line is the answer.
     AskUser(AskUserRequest),
     /// Background `/model` fetch finished: per-provider models or error text.
@@ -80,6 +100,7 @@ pub struct App {
     /// `(first_line, last_line_exclusive, ui_message_index)` per tool block.
     pub tool_hit_spans: Vec<(usize, usize, usize)>,
     pub pending_approval: Option<CommandApproval>,
+    pub pending_write_approval: Option<WriteApproval>,
     /// Pending `ask_user` — Enter sends the reply, Esc declines.
     pub pending_ask: Option<AskUserRequest>,
     /// Detect `config.toml` changes for auto `[shell]` reload before each send.
@@ -129,6 +150,7 @@ impl App {
             transcript_cache: None,
             tool_hit_spans: Vec::new(),
             pending_approval: None,
+            pending_write_approval: None,
             pending_ask: None,
             config_mtime: None,
             skill_catalog: SkillCatalog::default(),
@@ -188,6 +210,12 @@ impl App {
     pub fn resolve_approval(&mut self, approved: bool) {
         if let Some(req) = self.pending_approval.take() {
             let _ = req.reply.send(approved);
+        }
+    }
+
+    pub fn resolve_write_approval(&mut self, verdict: WriteVerdict) {
+        if let Some(req) = self.pending_write_approval.take() {
+            let _ = req.reply.send(verdict);
         }
     }
 

@@ -32,6 +32,7 @@ mod tests {
             AgentEvent::Failed(_) => panic!("expected Progress, got Failed"),
             AgentEvent::Interrupted => panic!("expected Progress, got Interrupted"),
             AgentEvent::CommandApproval(_) => panic!("expected Progress, got CommandApproval"),
+            AgentEvent::WriteApproval(_) => panic!("expected Progress, got WriteApproval"),
             AgentEvent::ModelsListed(_) => panic!("expected Progress, got ModelsListed"),
             AgentEvent::AskUser(_) => panic!("expected Progress, got AskUser"),
             AgentEvent::ShellDone(_) => panic!("expected Progress, got ShellDone"),

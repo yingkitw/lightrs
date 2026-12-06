@@ -480,6 +480,74 @@ fn acp_v1_write_file_requires_permission_and_allow_executes() {
 }
 
 #[test]
+fn acp_v1_write_always_allow_skips_later_prompts() {
+    let home = tmp("v1-perm-always");
+    // Two turns, each writing a different file. After `always` on the first,
+    // the second must execute with no permission request at all.
+    let w1 = serde_json::json!({"path":"one.txt","content":"1"}).to_string();
+    let w2 = serde_json::json!({"path":"two.txt","content":"2"}).to_string();
+    let (base, _reqs) = serve_bodies(vec![
+        sse_calls(&[("call-1", "write_file", &w1)]),
+        sse_text("first done"),
+        sse_calls(&[("call-2", "write_file", &w2)]),
+        sse_text("second done"),
+    ]);
+    let mut acp = Acp::spawn(&home, &base, &[]);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":1,"clientCapabilities":{}}
+    }));
+    acp.wait(|m| m["id"] == 0);
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"session/new",
+        "params":{"cwd":home,"mcpServers":[]}
+    }));
+    let new = acp.wait(|m| m["id"] == 1);
+    let sid = new["result"]["sessionId"].as_str().unwrap().to_string();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[{"type":"text","text":"write one"}]}
+    }));
+    let perm = acp.wait(|m| m["method"] == "session/request_permission");
+    // The wire now offers always-allow alongside once/reject.
+    let kinds: Vec<&str> = perm["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"allow_always"), "options: {kinds:?}");
+    let always_id = perm["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "allow_always")
+        .unwrap()["optionId"]
+        .clone();
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":perm["id"],
+        "result":{"outcome":{"outcome":"selected","optionId":always_id}}
+    }));
+    acp.wait(|m| m["id"] == 2);
+    assert!(home.join("one.txt").exists());
+
+    // Second turn: collect every frame until the prompt response. No
+    // session/request_permission may appear, and the write must land.
+    acp.send(serde_json::json!({
+        "jsonrpc":"2.0","id":3,"method":"session/prompt",
+        "params":{"sessionId":sid,"prompt":[{"type":"text","text":"write two"}]}
+    }));
+    let frames = acp.drain_until(|m| m["id"] == 3);
+    assert!(
+        !frames.iter().any(|m| m["method"] == "session/request_permission"),
+        "always-allow must suppress later prompts: {frames:?}"
+    );
+    assert_eq!(std::fs::read_to_string(home.join("two.txt")).unwrap(), "2");
+    let _ = acp.child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn acp_v1_write_file_reject_denies_the_write() {
     let home = tmp("v1-perm-reject");
     let (bodies, prompt) = write_prompt_fixture();

@@ -205,6 +205,25 @@ fn handle_key(
         return Ok(InputAction::Continue);
     }
 
+    if app.pending_write_approval.is_some() {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                app.resolve_write_approval(crate::tui::WriteVerdict::Once);
+                app.status.clear();
+            }
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                app.resolve_write_approval(crate::tui::WriteVerdict::Always);
+                app.status.clear();
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                app.resolve_write_approval(crate::tui::WriteVerdict::Denied);
+                app.status.clear();
+            }
+            _ => {}
+        }
+        return Ok(InputAction::Continue);
+    }
+
     // `ask_user` pending — the composer is the answer field; Enter sends the
     // reply to the model, Esc declines, Ctrl+C still interrupts the turn.
     // Other keys edit normally.
@@ -480,6 +499,27 @@ mod tests {
             kick_tx,
         )
         .unwrap()
+    }
+
+    #[test]
+    #[test]
+    fn write_approval_keys_resolve_verdicts() {
+        for (code, want) in [
+            (KeyCode::Char('y'), crate::tui::WriteVerdict::Once),
+            (KeyCode::Char('a'), crate::tui::WriteVerdict::Always),
+            (KeyCode::Char('n'), crate::tui::WriteVerdict::Denied),
+            (KeyCode::Esc, crate::tui::WriteVerdict::Denied),
+        ] {
+            let (agent, mut app, cancel_tx, kick_tx) = harness();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.pending_write_approval = Some(crate::tui::WriteApproval {
+                commands: vec!["write_file a.rs".into()],
+                reply: tx,
+            });
+            press(&mut app, &agent, &cancel_tx, &kick_tx, code, KeyModifiers::NONE);
+            assert_eq!(rx.blocking_recv().unwrap(), want);
+            assert!(app.pending_write_approval.is_none());
+        }
     }
 
     #[test]

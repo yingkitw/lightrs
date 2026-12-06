@@ -92,6 +92,9 @@ pub struct Agent {
     pub(crate) format_cmd: Option<String>,
     /// Plan/read-only mode — write/exec tools denied at the tool gate.
     pub(crate) read_only: bool,
+    /// Session approval memory: an `Always` verdict on any write batch
+    /// flips this, and later write steps skip the approval prompt entirely.
+    pub(crate) writes_always_approved: bool,
     /// When set, [`Self::finish_read_only_turn`] restores plan mode after a one-shot `/review`.
     pub(crate) read_only_turn_restore: Option<bool>,
     /// Sub-agent depth — `spawn_agent` children get depth+1; depth ≥1 cannot spawn.
@@ -162,6 +165,7 @@ impl Agent {
             heal: None,
             format_cmd: None,
             read_only: false,
+            writes_always_approved: false,
             read_only_turn_restore: None,
             depth: 0,
             mcp: None,
