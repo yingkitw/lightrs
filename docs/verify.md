@@ -27,5 +27,7 @@ cargo test verify::
 5. **`redact_secrets`** — well-formed `sk-…` tokens with ≥8 body chars do not appear verbatim after redaction (proptest); marker length when present (formal proof).
 6. **`validate_work_path` / `validate_read_path`** — resolved paths stay under workdir or declared extra read roots (proptest on nested files).
 7. **`filter_tools` / `format_tool_list`** — filtered MCP tools stay a subset of the input; allow/deny lists hold; non-empty catalog listing is byte-bounded and includes the schema hint (formal proof).
+8. **write-policy composition** — concatenating global rules before project rules means a project overlay can never weaken a global verdict: for every path, `eval(global ++ project, p) == eval(global, p)` whenever the global list alone produces a verdict (formal proof over exhaustive rule-list/path domain, `proof_policy_project_never_weakens_global_deny`).
+9. **write-policy determinism** — `eval_write_policy` is a pure function of (rules, path): repeated evaluation always agrees (`proof_policy_eval_is_deterministic`).
 
 When adding a new invariant, extend this list, add a `proof::verify` harness where the function is pure, and add a proptest where I/O is required.

@@ -28,12 +28,12 @@ pub mod verify;
 
 use anyhow::Result;
 
-use crate::cli::{Cli, Command, ImportSource};
+use crate::cli::{Command, ImportSource};
 use crate::config::AppConfig;
 
 pub fn run() -> Result<()> {
     let _background_cleanup = tools::BackgroundCleanup;
-    let cli = <Cli as clap::Parser>::parse();
+    let cli = cli::Cli::parse();
     match cli.command.unwrap_or(Command::Tui) {
         Command::Tui => tui::run(AppConfig::load(&cli.model, cli.auto_migrate)?),
         Command::Acp { protocol } => {

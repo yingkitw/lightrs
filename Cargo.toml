@@ -34,7 +34,6 @@ strip = "symbols"
 [dependencies]
 agent-client-protocol = { version = "5", default-features = false, features = ["stdio"], optional = true }
 anyhow = "1"
-clap = { version = "4", default-features = false, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 crossterm = "0.29"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }

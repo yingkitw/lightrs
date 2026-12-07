@@ -476,6 +476,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "syntect")]
     fn result_body_highlights_read_file_source() {
         let tc = crate::chat::ToolCallUi {
             name: "read_file".into(),

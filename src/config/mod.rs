@@ -21,9 +21,7 @@ pub fn config_file_mtime() -> Option<SystemTime> {
     std::fs::metadata(config_path()).ok()?.modified().ok()
 }
 
-#[derive(
-    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, clap::ValueEnum, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Glm,
@@ -72,9 +70,11 @@ impl Provider {
         }
     }
 
+    /// Case-insensitive lookup by [`Self::id`] (CLI/config spelling).
     pub fn from_id(s: &str) -> Option<Provider> {
-        use clap::ValueEnum;
-        Provider::from_str(s, true).ok()
+        [Provider::Glm, Provider::Kimi, Provider::Minimax]
+            .into_iter()
+            .find(|p| p.id().eq_ignore_ascii_case(s))
     }
 }
 

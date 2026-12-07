@@ -32,7 +32,7 @@ pub(crate) fn highlight_code(code: &str, lang: &str) -> Vec<Line<'static>> {
     #[cfg(not(feature = "syntect"))]
     {
         let _ = lang;
-        return highlight_plain(code);
+        highlight_plain(code)
     }
 }
 

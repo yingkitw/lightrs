@@ -68,6 +68,21 @@ workdir = "."               # agent file/shell scope
 # enabled_tools = ["read_file", "write_file"]  # optional allow-list
 # disabled_tools = ["dangerous_tool"]          # optional deny-list
 
+# Optional: ordered write-permission rules — evaluated per write/edit tool
+# call BEFORE the always-allow session memory and the approval prompt.
+# First matching rule wins; `deny` blocks the write outright (the model sees
+# the denial as the tool result), `allow` skips the prompt. Unmatched writes
+# fall through to the normal approval flow. Globs match workdir-relative
+# paths (`**` crosses directories). In the project overlay, rules APPEND
+# after these global ones — so a project can tighten but never weaken a
+# global deny (machine-verified invariant, docs/verify.md #8).
+# [[policy]]
+# action = "deny"
+# paths = [".env", ".env.*", "**/.env", "**/.env.*", "*.pem", "id_*"]
+# [[policy]]
+# action = "allow"
+# paths = ["src/**", "docs/**"]
+
 # Optional: stdio language servers — spawned lazily on first `lsp` call.
 # `extensions` routes a file to this server (the model passes only a path).
 # [lsp.rust]
@@ -79,7 +94,8 @@ workdir = "."               # agent file/shell scope
 # workdirs listed under [trust].dirs below (or after in-TUI `/trust`, or a
 # one-off `--trust`). Untrusted projects are skipped with a startup notice.
 # Same schema; only model, fallback_model, weak_model, thinking, [shell],
-# [mcp.*], and [lsp.*] are applied (a project [shell] replaces the global one
+# [policy], [mcp.*], and [lsp.*] are applied (policy rules append AFTER the
+# global ones — first match wins, so a global deny always stands) (a project [shell] replaces the global one
 # entirely; mcp/lsp entries merge — same-name project wins).
 # provider / base_url / keys / workdir are ignored in the project file.
 # Precedence: CLI flags > project overlay > this global file.

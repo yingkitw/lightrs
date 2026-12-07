@@ -2,7 +2,8 @@
 
 ```
 lib.rs, main.rs         Library + binary; `run()` in lib
-cli.rs                  Commands: tui (default), acp, import, migrate (alias `doctor`), exec
+cli.rs                  Commands: tui (default), acp, import, migrate (alias `doctor`), exec — types + help text
+cli/parse.rs            In-tree argument parser (no `clap`): global-flag pass + per-subcommand parsers
 config/                 Provider, env/file/CLI load, validate_work_path
 chat.rs                 ApiMessage, UiMessage, ToolCallUi, FileDiffUi
 session/                Per-workdir JSON save/load; `export.rs` Markdown/JSON/CSV export, `undo.rs` file-restore

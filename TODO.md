@@ -2,6 +2,8 @@
 
 ## Done
 
+- [x] **Drop `clap` — in-tree CLI parser** (2026-12-07): `src/cli.rs` keeps the same types (`Cli`, `Command`, `ImportSource`, `ModelFlags`) but parses arguments itself — no `clap`, no `clap_builder`/`clap_lex`/`clap_derive`/`anstyle`. **12 direct deps** (was 13), **324 lockfile packages** (was 329), normal resolve graph **479 → 470** lines, release binary **5,388,800 → 5,288,656 B (−100 KB)**. The parser lives in `src/cli/parse.rs` (types + help text stay in `cli.rs`), so no module exceeds the previous 1382-line record. Behaviour is a drop-in: help text, error wording, exit codes (0 help/version, 2 usage), value forms (`--opt v`, `--opt=v`, `-p v`, `-pvalue`, `--`), global model flags before *or* after the subcommand, env fallbacks (`ZAI_API_KEY`/`MOONSHOT_API_KEY`/`MINIMAX_API_KEY`, set-but-empty counts as present), aliases (`run`, `doctor`), `help <sub>`. Mirrored clap's finer rules: every non-repeatable flag/option errors on a second occurrence; conflicts name the arguments in order of appearance (`--check` first lists every other flag); `--help`/`--version` win over later tokens but not over earlier token errors; the `tip: to pass '--x' as a value, use '-- --x'` line precedes the usage line; unknown long flags after an accepted option shorten the usage. **Verified byte-for-byte** against a scratch build of the old `cli.rs` with clap: 108/108 invocations identical in stdout, stderr and exit code. `Provider::from_id` is now hand-rolled (case-insensitive, `glm`/`kimi`/`minimax`) instead of `clap::ValueEnum`. Tests: 20 unit tests in `src/cli.rs`; `tests/cli.rs` e2e unchanged. Also closed two minimal-build gaps found while validating: the `syntect`-only transcript test is now feature-gated and `tui/highlight/syntect.rs`'s non-syntect branch is lint-clean — all five feature configs pass `clippy --all-targets -- -D warnings` and their tests.
+
 - [x] ACP v2 `session/resume` (2026-12-04): restores per-workdir saved session under client `sessionId`; optional `replayFrom: {type:start}` replays user/agent/thought chunks + `replay_complete`; advertises commands + `usage_update` like `session/new`. Test: `acp_v2_full_session_lifecycle` resume arm
 - [x] `/review` read-only built-in (2026-12-04): carried prompt expansion like `/init` — session `FileDiffUi`s inlined (24 KiB cap), one-shot plan mode (`arm_read_only_turn` / `finish_read_only_turn` on turn end), shadows project `review.md`; TUI `ReadOnlyPrompt`, ACP v1+v2 wire path
 - [x] MCP formal proofs (2026-12-04): `proof_mcp_filter_tools_subset_and_allow` + `proof_mcp_format_tool_list_bounded` in `verify/formal_proofs.rs`; `docs/verify.md` invariant #7
@@ -223,7 +225,7 @@ feature matrices, Nov 2026), verified against source:
 | Providers | 75+ | multi | 85+ | OpenAI-first | 3 presets + any OpenAI-compatible |
 | OS sandbox | partial | no | partial | yes (default) | workspace-confine + Linux bwrap |
 | Auto-commit | no | no | no | no | no (deliberate — aider-only feature) |
-| Release footprint | bun runtime | Go binary | large | large Rust | **5.4 MB single binary** |
+| Release footprint | bun runtime | Go binary | large | large Rust | **5.3 MB single binary** |
 | Formal verification | no | no | no | no | yes (`verify::` proofs) |
 
 **Honest gaps ranked by user impact:**
@@ -266,7 +268,7 @@ non-goals (provider breadth sugar, OS sandbox default, background job table).
 | UX (TUI) | 5 | Unchanged |
 | Maintainability | 5 | Largest module 1382 lines; clippy zero across `--all-targets --features acp-v2` |
 | Docs alignment | 5 | docs_sync green |
-| Footprint | 5 | 13 direct deps; 5.4 MB release binary |
+| Footprint | 5 | 12 direct deps; 5.3 MB release binary |
 | Token efficiency | 5 | Unchanged |
 
 **Audit round findings (step 6, all classes swept):**
@@ -278,6 +280,31 @@ non-goals (provider breadth sugar, OS sandbox default, background job table).
   (all prod-path `unwrap`s are the `lock().unwrap()` convention)
 - Competitive intel: round 7 was 2026-12-06 (fresh); codex alpha
   releases ship without changelogs — no new lean candidates this cycle
+
+**Weakest next:** unchanged — remaining gaps are deliberate non-goals.
+
+## Scorecard (2026-12-07, rev 9 — tier-1 advanced features)
+
+| Dimension | Score | Note |
+|-----------|-------|------|
+| Correctness & coverage | 5 | 616+ lib tests; write_policy integration ×3; formal proofs ×2 green; acp_e2e asserts diff wire carriage |
+| Agent reliability | 5 | Unchanged |
+| UX (TUI) | 5 | Approval banner now renders capped per-file diffs inline — informed consent, not blind approve |
+| Maintainability | 5 | clippy zero; preview/gate share arg parsing via pure-extracted `describe_write` |
+| Docs alignment | 5 | docs_sync green; verify.md invariants #8–9 |
+| Footprint | 5 | No new deps (policy reuses glob_pattern; preview reuses `similar`) |
+| Token efficiency | 5 | Unchanged |
+
+**Shipped this round (both tier-1 picks from the advanced-feature analysis):**
+- Diff preview inside the write-approval banner — computed pre-write in
+  `tools/preview.rs`, capped; TUI renders inline (input box grows); v1 wire
+  carries native `ToolCallContent::Diff`, v2 renders into `description`;
+  lightdesktop parses both shapes and renders in the permission banner
+- Persistent `[policy]` permission rules — first-match allow/deny over
+  workdir-relative globs; evaluated per write call BEFORE always-allow
+  memory and the prompt; project overlay appends after global rules so it
+  can tighten but never weaken a user deny — composition invariant
+  machine-verified (formalmethods exhaustive proof, docs/verify.md #8)
 
 **Weakest next:** unchanged — remaining gaps are deliberate non-goals.
 

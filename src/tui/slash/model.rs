@@ -2,7 +2,6 @@
 //! fetch, numbered choice list, and the switch decision.
 
 use anyhow::{Context, Result, bail};
-use clap::ValueEnum;
 
 use crate::config::{AppConfig, Provider};
 use crate::provider::LlmClient;
@@ -26,7 +25,7 @@ pub(super) fn resolve_model_args(args: &[&str], app: &App) -> Result<Option<Mode
     let Some(first) = args.first() else {
         return Ok(None);
     };
-    match (Provider::from_str(first, true).ok(), args.get(1)) {
+    match (Provider::from_id(first), args.get(1)) {
         (Some(p), name) => model_switch(p, name.copied().unwrap_or_else(|| p.default_model()), cfg)
             .map(Some),
         (None, None) => {

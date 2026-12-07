@@ -19,7 +19,7 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 
 - **Default features**: `full` (TUI + ACP v1/v2 + syntect). ACP must stay in the default install because lightdesktop probes the global `lightrs acp`; TUI-only custom builds use `--no-default-features [--features syntect]`.
 - `syntect` uses `regex-fancy` (pure Rust) instead of `regex-onig` to drop the `onig` native dependency.
-- `pulldown-cmark` and `clap` built with `default-features = false` where applicable.
+- `pulldown-cmark` built with `default-features = false` where applicable; the CLI parser is **in-tree** (`src/cli.rs` + `src/cli/parse.rs`) — no `clap` dependency (2026-12-07).
 - `glob_file_search`: `tools/glob_pattern.rs` (`*`, `?`, `**`); no `glob` crate.
 - `cargo build --release --no-default-features` — no syntect/ACP (smallest TUI binary); add `--features syntect` for the TUI-only highlighted build.
 
@@ -712,3 +712,59 @@ in one session, assert zero permission frames on the second.
 - **Audit: streaming copy beats read+write for restores** (2026-12-07): `backup::restore_from_backup` read the whole `.bak` into a String then wrote it back — a workdir-controlled unbounded allocation, and UTF-8 validation would have failed any non-text snapshot. `fs::copy` streams, restores byte-exact, and is fewer lines. When a file move/copy is the actual operation, never round-trip through memory "for validation" unless the format genuinely requires it.
 - **Audit: cap reads of files shell output can influence** (2026-12-07): the persistent-cwd capture file (`.lightrs/.run-cwd-*`) is written by `printf %s "$PWD"` appended to the user command — but the command itself can write anything to `.lightrs/` first, so the capture is workdir-controlled input and takes the bounded-read rule. `read_to_string_capped` at PATH_MAX scale (8 KiB) — over-cap simply fails the `is_dir` check, no behavior change for real paths.
 - **Shell working-directory note for agents** (2026-12-07): when a task spans the lightrs/lightdesktop repo pair, never rely on `cd` persisting between separate shell invocations — pin the absolute path in every command. Several commands in this session silently ran against the wrong repo (wrong-TODO read, clippy "no such feature acp-v2") before being caught.
+
+## Write policy + diff previews (2026-05 harvest)
+
+**Diff-preview architecture** — previews are computed in `tools/preview.rs` as a pure
+function of (workdir, ops) BEFORE the write executes, capped in file-count/bytes/lines.
+`describe_write` was pure-extracted so the gate and the preview share arg parsing — never
+parse tool args twice (they'd drift). Wire carriage: v1 attaches native
+`ToolCallContent::Diff` entries to the permission request's ToolCallUpdate; v2 has no
+diff carriage so the SAME preview renders into the plain `description` field — one
+preview, two wire shapes, client parses both (keywords: diff preview, permission banner).
+
+**formalmethods budget failure mode** — a `proof::verify_with` verdict of `Incomplete`
+(not `Violated`) means the execution budget exhausted before the domain explored out —
+NOT a counterexample. The composition invariant (global-first ordering can never be
+weakened by an overlay) is airtight by construction; the failing proof was a domain-size
+artifact: rule patterns × list-lengths × paths multiplied past 400k executions. Fix:
+size the domain to what the theorem actually quantifies over — the composition theorem
+is about LIST ORDERING, not glob breadth, so single-pattern rules and len-2/len-1 caps
+cover every ordering interaction in ~3k cases (verified in 0.04s vs 22s Incomplete).
+When a formal proof fails, read the verdict enum before touching the implementation
+(keywords: formalmethods, Incomplete, execution budget, proof domain sizing).
+
+**Policy evaluation order is the security contract** — deny evaluates BEFORE the
+session `writes_always_approved` memory and BEFORE any prompt, per individual write
+call, not per step batch. Per-call resolution matters: one model step can write
+`src/ok.rs` and `.env` together; batch-level policy would either over-deny or
+over-allow. Composition: rules concatenate global ++ project overlay; first-match-wins
+makes ordering the enforcement mechanism — no priority numbers needed (keywords:
+write policy, first match, global project overlay, deny before memory).
+
+## Hand-rolled CLI parser (2026-12-07)
+
+- **Dropping a CLI framework is a fidelity project, not a weekend hack**: rebuild
+  the *old* code with the framework still present in a scratch dir, then diff
+  stdout/stderr/exit code per invocation — 108 cases caught what reading could
+  not (set-once flags, order-aware conflicts, help precedence, the `tip:` line
+  placement, clap's "smart usage" line). Keep the reference build **outside** the
+  repo; never ship a test that shells out to it.
+- **clap rules worth remembering**: a non-repeatable arg/flag errors on a second
+  occurrence ("cannot be used multiple times"); conflicts name the arguments in
+  order of appearance (`--check` first lists every other flag); `--help`
+  short-circuits later tokens but earlier token errors still win; bool flags
+  reject `--flag=value` ("no more were expected"); `env =` counts a set-but-empty
+  variable as present; `-hV` resolves on the first short.
+- **Two-phase parse**: the first pass consumes global flags wherever they appear
+  and hands the subcommand its own tokens; the second pass parses them. Deferred
+  help needs the *position* of the help token — end-of-parse checks (required
+  args, conflicts) are validations and must not fire once help was asked for,
+  while token errors before it still must.
+- **Cost measured, not guessed**: the scratch build predicted ~150 KB; the real
+  binary lost 100 KB (5,388,800 → 5,288,656 B), with 13 → 12 direct deps and
+  329 → 324 lockfile packages. Feature-trimming was already exhausted — every
+  dep is `default-features = false`, `toml`'s `display` is required by
+  `config/file.rs:338` (`toml::to_string_pretty`), and tokio's `macros` feature
+  is required by `tokio::select!` (`tokio/src/macros/cfg.rs`: `cfg_macros!` is
+  `#[cfg(feature = "macros")]`).

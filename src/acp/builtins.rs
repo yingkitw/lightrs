@@ -13,7 +13,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use clap::ValueEnum;
 use tokio::sync::Mutex;
 
 use crate::agent::Agent;
@@ -247,7 +246,7 @@ async fn model_cmd(args: &str, ctx: &Ctx<'_>) -> Result<String> {
     };
     // `/model <provider> [name]` — provider default model when name omitted;
     // otherwise `<name>` keeps the current provider, base URL and key.
-    let switch = match Provider::from_str(first, true).ok() {
+    let switch = match Provider::from_id(first) {
         Some(p) => model_switch(
             p,
             argv.get(1).copied().unwrap_or_else(|| p.default_model()),

@@ -71,9 +71,10 @@ async fn policy_splits_one_batch_per_call_without_prompting() {
     let listener = tokio::spawn(async move {
         // Any approval event at all is a policy failure: deny doesn't ask,
         // allow doesn't ask — nothing in this batch is interactive.
-        match tokio::time::timeout(std::time::Duration::from_millis(500), ui_rx.recv()).await {
-            Ok(Some(event)) => panic!("unexpected interactive event: {}", event_name(&event)),
-            _ => {}
+        if let Ok(Some(event)) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), ui_rx.recv()).await
+        {
+            panic!("unexpected interactive event: {}", event_name(&event));
         }
     });
 
