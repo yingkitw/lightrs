@@ -2,6 +2,7 @@
 
 ## Done
 
+- [x] Preserve non-UTF-8 inline path arguments in the in-tree CLI parser: `--workdir=`, `--add-dir=`, `import opencode --config=`, and `--project=` now take bytes/code units from the original `OsString` instead of its lossy display form. Regression test covers Unix paths with invalid UTF-8; split-value forms were already preserved.
 - [x] **`web_search` failure names the cause** (2026-12-07): Brave answers **422 Unprocessable Entity** for an invalid subscription token (not 401), and `tools/web.rs` discarded the error body — the model saw a bare status and could not tell a credential problem from a malformed request. `search()` now reads the capped error body and surfaces Brave's `error.code` + `error.detail`, mapping the known codes to the fix (`SUBSCRIPTION_TOKEN_INVALID`/401/403 → the key is invalid or expired, with where to set it; 429 → rate limited; 402 → plan/quota). `web_fetch` keeps the bare status on purpose — its body is untrusted remote content with no known error shape. Tests: 3 new unit tests (pure mapping + a mock 422 end-to-end); verified live against Brave's real error body.
 - [x] **Drop `clap` — in-tree CLI parser** (2026-12-07): `src/cli.rs` keeps the same types (`Cli`, `Command`, `ImportSource`, `ModelFlags`) but parses arguments itself — no `clap`, no `clap_builder`/`clap_lex`/`clap_derive`/`anstyle`. **12 direct deps** (was 13), **324 lockfile packages** (was 329), normal resolve graph **479 → 470** lines, release binary **5,388,800 → 5,288,656 B (−100 KB)**. The parser lives in `src/cli/parse.rs` (types + help text stay in `cli.rs`), so no module exceeds the previous 1382-line record. Behaviour is a drop-in: help text, error wording, exit codes (0 help/version, 2 usage), value forms (`--opt v`, `--opt=v`, `-p v`, `-pvalue`, `--`), global model flags before *or* after the subcommand, env fallbacks (`ZAI_API_KEY`/`MOONSHOT_API_KEY`/`MINIMAX_API_KEY`, set-but-empty counts as present), aliases (`run`, `doctor`), `help <sub>`. Mirrored clap's finer rules: every non-repeatable flag/option errors on a second occurrence; conflicts name the arguments in order of appearance (`--check` first lists every other flag); `--help`/`--version` win over later tokens but not over earlier token errors; the `tip: to pass '--x' as a value, use '-- --x'` line precedes the usage line; unknown long flags after an accepted option shorten the usage. **Verified byte-for-byte** against a scratch build of the old `cli.rs` with clap: 108/108 invocations identical in stdout, stderr and exit code. `Provider::from_id` is now hand-rolled (case-insensitive, `glm`/`kimi`/`minimax`) instead of `clap::ValueEnum`. Tests: 20 unit tests in `src/cli.rs`; `tests/cli.rs` e2e unchanged. Also closed two minimal-build gaps found while validating: the `syntect`-only transcript test is now feature-gated and `tui/highlight/syntect.rs`'s non-syntect branch is lint-clean — all five feature configs pass `clippy --all-targets -- -D warnings` and their tests.
 
@@ -371,3 +372,36 @@ Shipped 2026-11-15 (see Done): queued input while `Busy`, interrupt keywords, `/
 
 - ~~**Trait seam for tests**~~ — shipped as `provider::ModelClient` + `MockModel` (see Done); `ToolExecutor` seam skipped — tools run against temp dirs cheaply already.
 - ~~**Event loop batching**~~ — verified already correct: `tui/run` drains `rx.try_recv()` batches then paints once per wakeup; `redraw_immediately` skips the input poll while events queue; 16ms busy cadence caps delta draws. Opencode's "don't navigate prompt history if dirty" also already covered — `Composer.draft` preserves in-progress input across Ctrl+P/N recall and restores it at the newest end.
+
+## Competitive intelligence round 8 (2026-12-07)
+
+Checked current official release notes after round 7:
+
+| Project | Current signal | Fit for lightrs |
+|---|---|---|
+| [OpenCode v2.4.5](https://opencode.ai/changelog) | MCP tools survive disconnects and reconnect on the next call; desktop question UI | Existing `McpManager` already drops failed servers and respawns on the next call. Keeping stale tools usable while disconnected adds state without a demonstrated need |
+| [Codex CLI 0.174](https://github.com/openai/codex/releases/tag/rust-v0.174.0) | Cloud sessions, docked cloud workspace, richer `/status`, range-highlighted citations | Cloud runtime and workspace orchestration are a different product surface; no lean carry |
+| [Goose 1.62](https://github.com/aaif-goose/goose/releases/tag/v1.62.0) | Ongoing desktop, ACP, and MCP development | No new lightweight gap identified |
+| [Crush 0.105](https://github.com/charmbracelet/crush/releases/tag/v0.105.0) | Bash plugins can add custom tools and OAuth providers | MCP plus `lightrs add` cover extension needs without executing arbitrary plugin scripts at startup |
+| [Pi 1.8](https://pi.dev/changelog/releases/1.8.0) | Stateless MCP revision and local-model discovery | MCP remote/stateless transport is outside the current stdio client; revisit only with an explicit remote-server requirement |
+
+**Decision:** no new backlog item. The remaining feature ideas
+(sub-agent orchestration, timeout-to-background, sandbox escalation) remain
+explicit non-goals; the newer competitor signals either match existing
+behavior or require a different product/transport.
+
+## Scorecard (2026-12-07, rev 10 — loop + CLI audit)
+
+| Dimension | Score | Evidence |
+|---|---:|---|
+| Correctness & coverage | 5 | 645 tests green; new non-UTF-8 inline-path regression covers global and import path flags |
+| Agent reliability | 5 | ACP v1/v2 and approval lifecycle remain wire-tested |
+| UX (TUI) | 5 | No new UX regression; write approval previews and persistent policy are intact |
+| Maintainability | 5 | CLI parser audit found and fixed lossy inline `PathBuf` conversion; no dependency added |
+| Docs alignment | 5 | TODO/MEMORY record the regression, fix, and current competitive findings |
+| Footprint | 5 | 12 direct dependencies; release binary is 5,288,656 B |
+| Token efficiency | 5 | No change |
+
+**Audit finding fixed:** the in-tree CLI parser used a lossy text view to
+rebuild inline path values. It now extracts the value from the original
+`OsString`/platform units. Backlog remains clear; no speculative feature added.

@@ -761,6 +761,12 @@ write policy, first match, global project overlay, deny before memory).
   help needs the *position* of the help token — end-of-parse checks (required
   args, conflicts) are validations and must not fire once help was asked for,
   while token errors before it still must.
+- **Keep path values as `OsString`**: when parsing inline assignments such as
+  `--workdir=<path>` or `import opencode --config=<path>`, use the original
+  option token to extract the value. The lossy `String` view is only for
+  recognizing the ASCII flag name; round-tripping it corrupts non-UTF-8 Unix
+  paths (and can lose invalid UTF-16 on Windows). Separated path values already
+  retain their original `OsString`.
 - **Cost measured, not guessed**: the scratch build predicted ~150 KB; the real
   binary lost 100 KB (5,388,800 → 5,288,656 B), with 13 → 12 direct deps and
   329 → 324 lockfile packages. Feature-trimming was already exhausted — every

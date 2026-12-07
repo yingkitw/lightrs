@@ -2,6 +2,8 @@
 //! the per-subcommand parsers. The surface (types, help text, `Cli::parse`)
 //! lives in the parent module.
 
+use std::ffi::OsStr;
+
 use super::*;
 
 impl Cli {
@@ -248,14 +250,44 @@ fn split_flag(text: &str) -> (&str, Option<&str>) {
     }
 }
 
+#[cfg(unix)]
+fn inline_os_value(token: &OsStr, flag: &str) -> Option<OsString> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let rest = token.as_bytes().strip_prefix(flag.as_bytes())?;
+    let value = rest.strip_prefix(b"=").unwrap_or(rest);
+    Some(OsString::from_vec(value.to_vec()))
+}
+
+#[cfg(windows)]
+fn inline_os_value(token: &OsStr, flag: &str) -> Option<OsString> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let token: Vec<u16> = token.encode_wide().collect();
+    let flag: Vec<u16> = flag.encode_utf16().collect();
+    let rest = token.strip_prefix(flag.as_slice())?;
+    let value = rest.strip_prefix(&[b'=' as u16]).unwrap_or(rest);
+    Some(OsString::from_wide(value))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn inline_os_value(token: &OsStr, flag: &str) -> Option<OsString> {
+    let rest = token.to_str()?.strip_prefix(flag)?;
+    Some(OsString::from(rest.strip_prefix('=').unwrap_or(rest)))
+}
+
 fn take_value(
     args: &[OsString],
     i: &mut usize,
     inline: Option<&str>,
     spec: &str,
 ) -> Result<OsString, CliExit> {
-    if let Some(v) = inline {
-        return Ok(OsString::from(v));
+    if inline.is_some() {
+        let flag = spec.split_ascii_whitespace().next().unwrap_or_default();
+        let option = i.checked_sub(1).and_then(|index| args.get(index));
+        return Ok(option
+            .and_then(|token| inline_os_value(token, flag))
+            .unwrap_or_else(|| OsString::from(inline.unwrap_or_default())));
     }
     let value = match args.get(*i) {
         Some(v) if !is_flag_like(&v.to_string_lossy()) => {

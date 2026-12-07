@@ -7,6 +7,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod doctor;
+pub mod error_log;
 pub mod exec;
 pub mod install;
 pub mod policy;

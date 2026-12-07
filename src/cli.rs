@@ -336,6 +336,55 @@ mod tests {
         assert_eq!(ok(&["--model="]).model.model.as_deref(), Some(""));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn inline_path_options_preserve_non_utf8_bytes() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let inline = |flag: &[u8], path: &[u8]| {
+            let mut token = flag.to_vec();
+            token.push(b'=');
+            token.extend_from_slice(path);
+            OsString::from_vec(token)
+        };
+        let workdir = b"/tmp/work\xff";
+        let extra = b"/tmp/read\xfe";
+        let cli = Cli::try_parse_from(
+            "lightrs",
+            &[inline(b"--workdir", workdir), inline(b"--add-dir", extra)],
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(cli.model.workdir.as_os_str().as_bytes(), workdir);
+        assert_eq!(cli.model.add_dir[0].as_os_str().as_bytes(), extra);
+
+        let config = b"/tmp/config\xfd.json";
+        let project = b"/tmp/project\xfc.json";
+        let cli = Cli::try_parse_from(
+            "lightrs",
+            &[
+                OsString::from("import"),
+                OsString::from("opencode"),
+                inline(b"--config", config),
+                inline(b"--project", project),
+            ],
+            |_| None,
+        )
+        .unwrap();
+        match cli.command {
+            Some(Command::Import {
+                source: ImportSource::Opencode {
+                    config: Some(config_path),
+                    project: Some(project_path),
+                },
+            }) => {
+                assert_eq!(config_path.as_os_str().as_bytes(), config);
+                assert_eq!(project_path.as_os_str().as_bytes(), project);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn double_dash_ends_options() {
         let source = match ok(&["add", "--", "-x"]).command {
