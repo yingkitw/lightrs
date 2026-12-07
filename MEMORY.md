@@ -768,3 +768,21 @@ write policy, first match, global project overlay, deny before memory).
   `config/file.rs:338` (`toml::to_string_pretty`), and tokio's `macros` feature
   is required by `tokio::select!` (`tokio/src/macros/cfg.rs`: `cfg_macros!` is
   `#[cfg(feature = "macros")]`).
+
+## API error bodies must reach the model (2026-12-07)
+
+- **An HTTP status is not a diagnosis**: Brave answers **422 Unprocessable
+  Entity** for an *invalid subscription token* — not 401 — so `web_search`
+  reported a credential problem as if the request were malformed. The fix is
+  the same one the provider path already uses (`error_body_capped` +
+  `api_error_message`): read the capped error body and put its code/detail in
+  the message, then map the known codes to a fix (`SUBSCRIPTION_TOKEN_INVALID`
+  → the key is invalid/expired; 429 → rate limited; 402 → plan/quota).
+- **Own-API integrations should name the fix**: the model can only recover if
+  the message says *what* is wrong and *where to change it* (`set
+  BRAVE_SEARCH_API_KEY or [web].brave_api_key in ~/.config/lightrs/config.toml`).
+- **Watch for unusual status codes**: a vendor's error taxonomy is not HTTP's.
+  Capture a real error body once (curl with the same key) and pin it in a
+  test — the code, not the prose, is the part worth asserting.
+- `web_fetch` keeps the bare status: its body is untrusted remote content, so
+  there is no known error shape to parse — asymmetric on purpose.

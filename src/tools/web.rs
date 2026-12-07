@@ -193,7 +193,8 @@ async fn search(
         .context("search request")?;
     let status = resp.status();
     if !status.is_success() {
-        bail!("Brave search HTTP {status}");
+        let body = crate::provider::http::error_body_capped(resp).await;
+        bail!("{}", search_error(status, &body));
     }
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await.context("read search response")? {
@@ -205,6 +206,47 @@ async fn search(
     let value: serde_json::Value =
         serde_json::from_slice(&body).context("parse search response")?;
     Ok(format_search_results(&value, kind, count))
+}
+
+/// Brave's error body: `{"type":"ErrorResponse","error":{"detail":…,"code":…}}`.
+/// Their API answers **422** for an invalid subscription token — not 401 — so
+/// the status alone reads like a malformed request. Surface the code and the
+/// detail, and name the fix.
+fn search_error(status: reqwest::StatusCode, body: &str) -> String {
+    let doc: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let err = doc.as_ref().and_then(|d| d.get("error"));
+    let code = err.and_then(|e| e.get("code")).and_then(|v| v.as_str());
+    let detail: Option<String> = err
+        .and_then(|e| e.get("detail").or_else(|| e.get("message")))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .or_else(|| crate::provider::http::api_error_message(body));
+    let mut msg = format!("Brave search HTTP {status}");
+    if let Some(code) = code {
+        msg.push_str(&format!(" [{code}]"));
+    }
+    if let Some(detail) = detail {
+        msg.push_str(&format!(": {detail}"));
+    } else {
+        // Not a Brave JSON error — a short plain body is still a clue.
+        let trimmed = body.trim();
+        if !trimmed.is_empty() && trimmed.chars().count() <= 200 {
+            msg.push_str(&format!(": {trimmed}"));
+        }
+    }
+    let invalid_key = code == Some("SUBSCRIPTION_TOKEN_INVALID")
+        || status == reqwest::StatusCode::UNAUTHORIZED
+        || status == reqwest::StatusCode::FORBIDDEN;
+    if invalid_key {
+        msg.push_str(
+            " — the Brave API key is invalid or expired; set BRAVE_SEARCH_API_KEY or [web].brave_api_key in ~/.config/lightrs/config.toml",
+        );
+    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        msg.push_str(" — rate limited; retry later");
+    } else if status == reqwest::StatusCode::PAYMENT_REQUIRED {
+        msg.push_str(" — the Brave plan does not cover this request");
+    }
+    msg
 }
 
 fn format_search_results(value: &serde_json::Value, kind: &str, count: usize) -> String {
@@ -505,9 +547,61 @@ mod tests {
         assert!(err.to_string().contains("exceeds"), "{err:#}");
     }
 
+    /// Brave answers **422** for an invalid subscription token — the status
+    /// alone reads like a malformed request, so the code and detail must
+    /// survive into the message the model sees.
     #[test]
-    fn search_args_reject_overlong_queries() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
+    fn search_error_names_braves_code_and_detail() {
+        let body = r#"{"type":"ErrorResponse","error":{"id":"b9bc5345","status":422,"detail":"The provided API key is invalid.","meta":{"component":"authentication"},"code":"SUBSCRIPTION_TOKEN_INVALID"},"time":1796634913}"#;
+        let msg = search_error(reqwest::StatusCode::UNPROCESSABLE_ENTITY, body);
+        assert!(msg.contains("422"), "{msg}");
+        assert!(msg.contains("SUBSCRIPTION_TOKEN_INVALID"), "{msg}");
+        assert!(msg.contains("The provided API key is invalid."), "{msg}");
+        assert!(msg.contains("BRAVE_SEARCH_API_KEY"), "{msg}");
+        assert!(msg.contains("[web].brave_api_key"), "{msg}");
+    }
+
+    #[test]
+    fn search_error_covers_quota_rate_limit_and_plain_bodies() {
+        let rate = search_error(reqwest::StatusCode::TOO_MANY_REQUESTS, "{}");
+        assert!(rate.contains("429") && rate.contains("rate limited"), "{rate}");
+        let quota = search_error(reqwest::StatusCode::PAYMENT_REQUIRED, "{}");
+        assert!(quota.contains("402") && quota.contains("plan"), "{quota}");
+        let plain = search_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, "upstream exploded");
+        assert!(plain.contains("upstream exploded"), "{plain}");
+        let empty = search_error(reqwest::StatusCode::BAD_GATEWAY, "");
+        assert_eq!(empty, "Brave search HTTP 502 Bad Gateway");
+    }
+
+    #[tokio::test]
+    async fn search_surfaces_braves_error_body_instead_of_a_bare_status() {
+        let body = r#"{"type":"ErrorResponse","error":{"status":422,"detail":"The provided API key is invalid.","code":"SUBSCRIPTION_TOKEN_INVALID"}}"#;
+        let resp = format!(
+            "HTTP/1.1 422 Unprocessable Entity\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let resp: &'static str = Box::leak(resp.into_boxed_str());
+        let base = serve_once(resp).await;
+        let err = search(
+            &build_http_client(),
+            &base,
+            "test-key",
+            SearchArgs {
+                query: "antigravity".into(),
+                kind: None,
+                max_results: Some(4),
+            },
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("SUBSCRIPTION_TOKEN_INVALID"), "{msg}");
+        assert!(msg.contains("The provided API key is invalid."), "{msg}");
+        assert!(msg.contains("BRAVE_SEARCH_API_KEY"), "{msg}");
+    }
+
+    #[test]
+    fn search_args_reject_overlong_queries() {        let rt = tokio::runtime::Runtime::new().unwrap();
         let err = rt
             .block_on(search(
                 &build_http_client(),
