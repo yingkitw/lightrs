@@ -168,3 +168,81 @@ fn proof_mcp_format_tool_list_bounded() {
     });
     assert_eq!(r.verdict, ProofVerdict::Verified);
 }
+
+/// Interesting glob shapes: exact dotfiles, star-suffixes, `**` subtrees,
+/// catch-alls — the cases where first-match ordering actually bites.
+const POLICY_PATTERNS: &[&str] = &[".env", ".env.*", "src/**", "**", "*.rs", "src/a.rs"];
+const POLICY_PATHS: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".envx",
+    "src/a.rs",
+    "src/deep/b.rs",
+    "README.md",
+    "src2/x.rs",
+];
+
+fn sym_policy_rule() -> crate::policy::PolicyRule {
+    let action = if proof::any_of(&[true, false]) {
+        crate::policy::PolicyAction::Allow
+    } else {
+        crate::policy::PolicyAction::Deny
+    };
+    let n = proof::any_of(&[1usize, 2]);
+    let paths = (0..n)
+        .map(|_| proof::any_of(POLICY_PATTERNS).to_string())
+        .collect();
+    crate::policy::PolicyRule { action, paths }
+}
+
+fn sym_policy_rules() -> Vec<crate::policy::PolicyRule> {
+    let len = proof::any_of(&[0usize, 1, 2]);
+    (0..len).map(|_| sym_policy_rule()).collect()
+}
+
+/// The enforcement theorem behind `[[policy]]` composition: rules evaluate
+/// global ++ project with first-match-wins, so a project overlay — trusted
+/// or not — can NEVER weaken a deny the user wrote in their global config.
+/// Proven exhaustively over the bounded domain: all rule lists of length
+/// ≤ 2 (both sides) × the interesting pattern/path pools.
+#[test]
+fn proof_policy_project_never_weakens_global_deny() {
+    use crate::policy::{PolicyAction, eval_write_policy};
+    let r = proof::verify_with(&proof_opts(), || {
+        let global = sym_policy_rules();
+        let project = sym_policy_rules();
+        let path = proof::any_of(POLICY_PATHS);
+        let mut concatenated = global.clone();
+        concatenated.extend(project.clone());
+        let g = eval_write_policy(&global, path);
+        let c = eval_write_policy(&concatenated, path);
+        if g == Some(PolicyAction::Deny) {
+            proof::assert(
+                c == Some(PolicyAction::Deny),
+                "project rules never weaken a global deny",
+            );
+        }
+        // Stronger: ANY global verdict (allow or deny) is stable under
+        // project extension — global always wins the first match.
+        if g.is_some() {
+            proof::assert(c == g, "global verdict is stable under project extension");
+        }
+    });
+    assert_eq!(r.verdict, ProofVerdict::Verified);
+}
+
+/// First-match totality: evaluation is deterministic — same input, same
+/// verdict — and only ever yields the three documented outcomes.
+#[test]
+fn proof_policy_eval_is_deterministic() {
+    use crate::policy::eval_write_policy;
+    let r = proof::verify_with(&proof_opts(), || {
+        let rules = sym_policy_rules();
+        let path = proof::any_of(POLICY_PATHS);
+        proof::assert(
+            eval_write_policy(&rules, path) == eval_write_policy(&rules, path),
+            "evaluation is deterministic",
+        );
+    });
+    assert_eq!(r.verdict, ProofVerdict::Verified);
+}

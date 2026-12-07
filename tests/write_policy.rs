@@ -33,15 +33,18 @@ fn tmp(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-fn spawn_turn(
+fn cancel_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
+    watch::channel(false)
+}
+
+async fn run(
     agent: Arc<tokio::sync::Mutex<Agent>>,
     ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
-) -> tokio::task::JoinHandle<anyhow::Result<String>> {
-    let (_cancel_tx, cancel_rx) = watch::channel(false);
-    tokio::spawn(async move {
-        Agent::run_user_turn_shared(agent, "write the files".into(), |_| {}, cancel_rx, ui_tx, None)
-            .await
-    })
+) -> String {
+    let (_tx, rx) = cancel_pair();
+    Agent::run_user_turn_shared(agent, "write the files".into(), |_| {}, rx, ui_tx, None)
+        .await
+        .expect("turn completes")
 }
 
 /// One batch, two write calls, split verdicts: `.env` matches deny, `src/a.rs`
@@ -49,11 +52,10 @@ fn spawn_turn(
 /// with no prompt at all — zero WriteApproval events for the whole batch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn policy_splits_one_batch_per_call_without_prompting() {
+    let env_args = write_args(".env", "SECRET=x");
+    let src_args = write_args("src/a.rs", "fn a() {}");
     let (base, reqs) = serve_bodies(vec![
-        sse_calls(&[
-            ("c1", "write_file", &write_args(".env", "SECRET=x")),
-            ("c2", "write_file", &write_args("src/a.rs", "fn a() {}")),
-        ]),
+        sse_calls(&[("c1", "write_file", &env_args), ("c2", "write_file", &src_args)]),
         sse_text("done"),
     ]);
     let dir = tmp("split");
@@ -75,7 +77,7 @@ async fn policy_splits_one_batch_per_call_without_prompting() {
         }
     });
 
-    let reply = spawn_turn(Arc::clone(&agent), Some(&ui_tx)).await.unwrap().unwrap();
+    let reply = run(Arc::clone(&agent), Some(&ui_tx)).await;
     assert_eq!(reply, "done");
     listener.await.unwrap();
 
@@ -101,18 +103,19 @@ async fn policy_splits_one_batch_per_call_without_prompting() {
 /// must never rescue a policy deny.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn policy_deny_beats_session_always_allow_memory() {
+    let env_args = write_args(".env", "SECRET=x");
     let (base, _reqs) = serve_bodies(vec![
-        sse_calls(&[("c1", "write_file", &write_args(".env", "SECRET=x"))]),
+        sse_calls(&[("c1", "write_file", &env_args)]),
         sse_text("done"),
     ]);
     let dir = tmp("beats");
     let client = LlmClient::new(base, "k".into(), "m".into());
     let mut agent = Agent::new(client, Arc::from(dir.as_path()), ShellPolicy::default());
     agent.set_write_policy(vec![rule(PolicyAction::Deny, &[".env"])]);
-    agent.writes_always_approved = true; // memory ON — deny must still win
+    agent.set_writes_always_approved(true); // memory ON — deny must still win
     let agent = Arc::new(tokio::sync::Mutex::new(agent));
 
-    let reply = spawn_turn(Arc::clone(&agent), None).await.unwrap().unwrap();
+    let reply = run(Arc::clone(&agent), None).await;
     assert_eq!(reply, "done");
     assert!(!dir.join(".env").exists(), "memory rescued a policy deny");
     let _ = std::fs::remove_dir_all(&dir);
@@ -122,8 +125,9 @@ async fn policy_deny_beats_session_always_allow_memory() {
 /// prompt fires and the user's verdict decides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unmatched_write_still_prompts_interactively() {
+    let readme_args = write_args("README.md", "hi");
     let (base, _reqs) = serve_bodies(vec![
-        sse_calls(&[("c1", "write_file", &write_args("README.md", "hi"))]),
+        sse_calls(&[("c1", "write_file", &readme_args)]),
         sse_text("done"),
     ]);
     let dir = tmp("ask");
@@ -144,7 +148,7 @@ async fn unmatched_write_still_prompts_interactively() {
         }
     });
 
-    let reply = spawn_turn(Arc::clone(&agent), Some(&ui_tx)).await.unwrap().unwrap();
+    let reply = run(Arc::clone(&agent), Some(&ui_tx)).await;
     assert_eq!(reply, "done");
     responder.await.unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("README.md")).unwrap(), "hi");

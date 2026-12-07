@@ -437,6 +437,11 @@ impl Agent {
         self.heal = heal;
     }
 
+    /// Test hook for the session always-allow memory flag.
+    pub fn set_writes_always_approved(&mut self, on: bool) {
+        self.writes_always_approved = on;
+    }
+
     /// Replace the write/edit `[[policy]]` rules (tests; future `/reload`).
     pub fn set_write_policy(&mut self, rules: Vec<crate::policy::PolicyRule>) {
         self.write_policy = rules;
