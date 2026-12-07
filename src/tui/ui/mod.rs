@@ -8,6 +8,16 @@ use crate::agent::Agent;
 use crate::tui::app::{App, RunState};
 use crate::tui::info::header_row_count;
 
+/// Input block height: normally one line of input plus borders; grows
+/// while a write approval is pending so the diff banner is visible.
+fn input_block_rows(app: &App) -> u16 {
+    if app.pending_write_approval.is_some() {
+        chrome::WRITE_APPROVAL_ROWS as u16 + 2
+    } else {
+        5
+    }
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App, agent: &Agent) {
     crate::tui::theme::sync(&app.theme);
     let area = frame.area();
@@ -18,7 +28,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, agent: &Agent) {
         .constraints([
             Constraint::Length(header_rows + 1),
             Constraint::Min(3),
-            Constraint::Length(5),
+            Constraint::Length(input_block_rows(app)),
             Constraint::Length(1),
         ])
         .split(area);

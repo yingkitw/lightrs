@@ -454,6 +454,15 @@ fn acp_v1_write_file_requires_permission_and_allow_executes() {
         .map(|o| o["kind"].as_str().unwrap())
         .collect();
     assert!(kinds.contains(&"allow_once") && kinds.contains(&"reject_once"));
+    // Informed consent travels the wire: the pre-execution diff rides as
+    // native content blocks — new file means oldText absent, newText exact.
+    let content = perm["params"]["toolCall"]["content"].as_array().unwrap_or_else(|| {
+        panic!("permission request carries no diff content: {}", perm["params"])
+    });
+    let diff = content.iter().find(|c| c["type"] == "diff").expect("a diff block");
+    assert_eq!(diff["path"], "out.txt");
+    assert_eq!(diff["newText"], "hello");
+    assert!(diff.get("oldText").is_none_or(|o| o.is_null()), "creation has no oldText");
     assert!(
         !home.join("out.txt").exists(),
         "write executed before approval"
@@ -624,6 +633,13 @@ fn acp_v2_write_file_requires_permission() {
         .map(|o| o["kind"].as_str().unwrap())
         .collect();
     assert!(kinds.contains(&"allow_once") && kinds.contains(&"allow_always") && kinds.contains(&"reject_once"));
+    // v2's rich channel is the markdown description: unified diff in a
+    // fenced block, new file content visible before approval.
+    let desc = perm["params"]["description"].as_str().unwrap_or_else(|| {
+        panic!("v2 permission carries no diff description: {}", perm["params"])
+    });
+    assert!(desc.contains("```diff"), "description: {desc}");
+    assert!(desc.contains("+hello"), "description: {desc}");
     assert!(
         !home.join("out.txt").exists(),
         "write executed before approval"

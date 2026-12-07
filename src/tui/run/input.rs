@@ -512,7 +512,10 @@ mod tests {
             let (agent, mut app, cancel_tx, kick_tx) = harness();
             let (tx, rx) = tokio::sync::oneshot::channel();
             app.pending_write_approval = Some(crate::tui::WriteApproval {
-                commands: vec!["write_file a.rs".into()],
+                previews: vec![crate::tools::WritePreview {
+                    label: "write_file a.rs".into(),
+                    content: None,
+                }],
                 reply: tx,
             });
             press(&mut app, &agent, &cancel_tx, &kick_tx, code, KeyModifiers::NONE);

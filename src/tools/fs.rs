@@ -91,29 +91,36 @@ fn prior_content(path: &Path, required: bool) -> Result<Option<String>> {
     }
 }
 
-pub fn patch_file(workdir: &Path, args: PatchFileArgs) -> Result<WriteFileOutcome> {
-    let path = resolve_write_path(workdir, &args.path)?;
-    let prior = prior_content(&path, true)?.unwrap_or_default();
+/// The patch application rule, pure: exact unique match (or `replace_all`),
+/// else the fuzzy `edit_match` fallback. Extracted so the pre-execution
+/// diff preview applies byte-identical semantics without touching disk.
+pub(crate) fn apply_patch_text(prior: &str, args: &PatchFileArgs) -> Result<String> {
     let matches = prior.matches(&args.old_string).count();
-    let content = if args.replace_all {
+    if args.replace_all {
         if matches == 0 {
             anyhow::bail!("old_string not found in {}", args.path);
         }
-        prior.replace(&args.old_string, &args.new_string)
+        Ok(prior.replace(&args.old_string, &args.new_string))
     } else if matches > 1 {
         anyhow::bail!(
             "old_string matched {matches} times in {}; make the snippet unique or set replace_all",
             args.path
-        );
+        )
     } else if matches == 1 {
-        prior.replacen(&args.old_string, &args.new_string, 1)
+        Ok(prior.replacen(&args.old_string, &args.new_string, 1))
     } else if let Some(patched) =
-        edit_match::replace_once(&prior, &args.old_string, &args.new_string)
+        edit_match::replace_once(prior, &args.old_string, &args.new_string)
     {
-        patched
+        Ok(patched)
     } else {
-        anyhow::bail!("old_string not found in {}", args.path);
-    };
+        anyhow::bail!("old_string not found in {}", args.path)
+    }
+}
+
+pub fn patch_file(workdir: &Path, args: PatchFileArgs) -> Result<WriteFileOutcome> {
+    let path = resolve_write_path(workdir, &args.path)?;
+    let prior = prior_content(&path, true)?.unwrap_or_default();
+    let content = apply_patch_text(&prior, &args)?;
     commit_write(workdir, &path, &args.path, Some(prior.as_str()), &content)
 }
 

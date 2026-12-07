@@ -161,9 +161,9 @@ async fn answer_asks_v1(
 ) {
     while let Some(event) = requests.recv().await {
         match event {
-            AgentEvent::WriteApproval(WriteApproval { commands, reply }) => {
+            AgentEvent::WriteApproval(WriteApproval { previews, reply }) => {
                 let verdict =
-                    ask_permission_v1(&connection, &session_id, &commands, &mut cancel).await;
+                    ask_permission_v1(&connection, &session_id, &previews, &mut cancel).await;
                 let _ = reply.send(verdict);
             }
             AgentEvent::AskUser(AskUserRequest { question, reply }) => {
@@ -188,24 +188,49 @@ async fn answer_asks_v1(
 /// `session/request_permission` roundtrip for one batch of write/edit
 /// operations. Any wire error, cancellation, or non-allow selection denies —
 /// the gate fails closed.
+/// Cap for the before/after text carried in native diff blocks. Larger
+/// writes degrade to labels-only for that file — the wire stays lean and
+/// the title always lists every target regardless.
+const PREVIEW_TEXT_CAP: usize = 48 * 1024;
+
 async fn ask_permission_v1(
     connection: &ConnectionTo<Client>,
     session_id: &SessionId,
-    commands: &[String],
+    previews: &[crate::tools::WritePreview],
     cancel: &mut watch::Receiver<bool>,
 ) -> WriteVerdict {
     use agent_client_protocol::v1::schema::{
-        PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest,
+        Diff, PermissionOption, PermissionOptionKind, RequestPermissionOutcome,
+        RequestPermissionRequest, ToolCallContent,
     };
-    let title = commands.join("\n");
+    let title = previews
+        .iter()
+        .map(|p| p.label.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Protocol-native carriage: one diff block per file whose before/after
+    // fits the cap — clients render the actual change inline in the
+    // permission prompt, so approval is informed consent.
+    let content: Vec<ToolCallContent> = previews
+        .iter()
+        .filter_map(|p| p.content.as_ref())
+        .filter(|c| {
+            c.new_text.len() <= PREVIEW_TEXT_CAP
+                && c.old_text.as_ref().is_none_or(|o| o.len() <= PREVIEW_TEXT_CAP)
+        })
+        .map(|c| {
+            let mut diff = Diff::new(c.path.clone(), c.new_text.clone());
+            diff.old_text = c.old_text.clone();
+            ToolCallContent::Diff(diff)
+        })
+        .collect();
+    let fields = ToolCallUpdateFields::new()
+        .kind(ToolKind::Edit)
+        .title(title)
+        .content(content);
     let request = RequestPermissionRequest::new(
         session_id.clone(),
-        ToolCallUpdate::new(
-            "lightrs-write-approval",
-            ToolCallUpdateFields::new()
-                .kind(ToolKind::Edit)
-                .title(title),
-        ),
+        ToolCallUpdate::new("lightrs-write-approval", fields),
         vec![
             PermissionOption::new("allow", "Allow once", PermissionOptionKind::AllowOnce),
             PermissionOption::new("always", "Always allow", PermissionOptionKind::AllowAlways),

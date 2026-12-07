@@ -9,6 +9,7 @@ pub mod config;
 pub mod doctor;
 pub mod exec;
 pub mod install;
+pub mod policy;
 pub mod lsp;
 pub mod mcp;
 pub mod mentions;

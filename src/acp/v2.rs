@@ -171,9 +171,9 @@ async fn answer_asks_v2(
 ) {
     while let Some(event) = requests.recv().await {
         match event {
-            AgentEvent::WriteApproval(crate::tui::WriteApproval { commands, reply }) => {
+            AgentEvent::WriteApproval(crate::tui::WriteApproval { previews, reply }) => {
                 let verdict =
-                    ask_permission_v2(&connection, &session_id, &commands, &mut cancel).await;
+                    ask_permission_v2(&connection, &session_id, &previews, &mut cancel).await;
                 let _ = reply.send(verdict);
             }
             AgentEvent::AskUser(AskUserRequest { question, reply }) => {
@@ -197,14 +197,46 @@ async fn answer_asks_v2(
 
 /// v2 permission roundtrip mirroring v1: three options, any error,
 /// cancellation, or non-allow selection denies — the gate fails closed.
+/// v2 carries no native diff blocks in the permission subject — the
+/// markdown `description` is the sanctioned rich-text channel, so the
+/// pre-execution unified diffs travel in fenced diff blocks. Capped:
+/// past the budget the banner still lists every target in the title.
+const V2_DIFF_DESCRIPTION_CAP: usize = 8 * 1024;
+
+fn v2_diff_description(previews: &[crate::tools::WritePreview]) -> Option<String> {
+    let mut out = String::new();
+    let mut included = 0usize;
+    let mut total_with_diff = 0usize;
+    for content in previews.iter().filter_map(|p| p.content.as_ref()) {
+        total_with_diff += 1;
+        let block = format!("```diff\n{}\n```\n\n", content.diff.unified.trim_end());
+        if out.len() + block.len() > V2_DIFF_DESCRIPTION_CAP {
+            break;
+        }
+        out.push_str(&block);
+        included += 1;
+    }
+    if included == 0 {
+        return None;
+    }
+    if included < total_with_diff {
+        out.push_str(&format!("… {} more file(s) not shown\n", total_with_diff - included));
+    }
+    Some(out)
+}
+
 async fn ask_permission_v2(
     connection: &ConnectionTo<Client>,
     session_id: &schema::SessionId,
-    commands: &[String],
+    previews: &[crate::tools::WritePreview],
     cancel: &mut watch::Receiver<bool>,
 ) -> crate::tui::WriteVerdict {
-    let title = commands.join("\n");
-    let request = schema::RequestPermissionRequest::new(
+    let title = previews
+        .iter()
+        .map(|p| p.label.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut request = schema::RequestPermissionRequest::new(
         session_id.clone(),
         title,
         vec![
@@ -213,6 +245,9 @@ async fn ask_permission_v2(
             schema::PermissionOption::new("reject", "Reject", schema::PermissionOptionKind::RejectOnce),
         ],
     );
+    if let Some(desc) = v2_diff_description(previews) {
+        request = request.description(desc);
+    }
     let pending = connection.send_request(request).block_task();
     tokio::pin!(pending);
     let response = tokio::select! {

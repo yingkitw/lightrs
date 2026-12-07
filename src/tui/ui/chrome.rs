@@ -69,7 +69,9 @@ pub fn draw_input(frame: &mut Frame, area: Rect, app: &App) -> Rect {
         });
     let inner = block.inner(area);
 
-    let input_lines: Vec<Line> = if let Some(ref ap) = app.pending_approval {
+    let input_lines: Vec<Line> = if let Some(ref ap) = app.pending_write_approval {
+        write_approval_lines(ap, inner.width as usize)
+    } else if let Some(ref ap) = app.pending_approval {
         // Inner height fits ~3 command lines; overflow is summarized.
         const MAX_APPROVAL_LINES: usize = 3;
         let mut rows: Vec<Line> = ap
@@ -99,7 +101,7 @@ pub fn draw_input(frame: &mut Frame, area: Rect, app: &App) -> Rect {
             .collect()
     };
 
-    let style = if app.pending_approval.is_some() {
+    let style = if app.pending_approval.is_some() || app.pending_write_approval.is_some() {
         theme::busy()
     } else if app.state == RunState::Busy {
         theme::body_muted()
@@ -112,6 +114,47 @@ pub fn draw_input(frame: &mut Frame, area: Rect, app: &App) -> Rect {
         .wrap(Wrap { trim: false });
     frame.render_widget(paragraph, area);
     inner
+}
+
+/// Inner rows available while a write approval is pending — the input
+/// block grows to `WRITE_APPROVAL_HEIGHT` (see `ui/mod.rs`), so banners
+/// fill at most this minus the two border rows.
+pub(crate) const WRITE_APPROVAL_ROWS: usize = 12;
+
+/// The informed-consent banner: one line per target file with +/− counts,
+/// then as many of the first available pre-execution diff lines as fit.
+/// Multi-file batches show the first file's diff — the GUI permission
+/// banner is the full-fidelity surface; the counts keep every other
+/// file's blast radius visible.
+fn write_approval_lines(ap: &crate::tui::WriteApproval, width: usize) -> Vec<Line<'static>> {
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    for p in ap.previews.iter().take(3) {
+        let counts = match &p.content {
+            Some(c) => format!(" (+{} −{})", c.diff.lines_added, c.diff.lines_removed),
+            None => String::new(),
+        };
+        rows.push(Line::from(Span::styled(
+            crate::tools::shell::escape_controls(&format!("{}{counts}", p.label)),
+            theme::busy(),
+        )));
+    }
+    if ap.previews.len() > 3 {
+        rows.push(Line::from(Span::styled(
+            format!("… +{} more files", ap.previews.len() - 3),
+            theme::busy(),
+        )));
+    }
+    if let Some(content) = ap.previews.iter().find_map(|p| p.content.as_ref()) {
+        let budget = WRITE_APPROVAL_ROWS.saturating_sub(rows.len());
+        let diff_lines = crate::tui::highlight::render_unified_diff(&content.diff.unified, width);
+        let take = diff_lines.len().min(budget.saturating_sub(1));
+        rows.extend(diff_lines.into_iter().take(take));
+        if take < content.diff.unified.lines().count() {
+            rows.push(Line::from(Span::styled("… diff truncated".to_string(), theme::hint())));
+        }
+    }
+    rows.truncate(WRITE_APPROVAL_ROWS);
+    rows
 }
 
 pub fn place_input_cursor(frame: &mut Frame, inner: Rect, app: &App) {

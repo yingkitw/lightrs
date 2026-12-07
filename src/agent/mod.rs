@@ -66,6 +66,9 @@ pub struct Agent {
     pub(crate) turn_started: Option<std::time::Instant>,
     pub(crate) workdir: Arc<Path>,
     pub(crate) shell_policy: ShellPolicy,
+    /// `[[policy]]` write/edit rules — evaluated before the session
+    /// always-allow memory and any prompt (deny beats everything).
+    pub(crate) write_policy: Vec<crate::policy::PolicyRule>,
     pub(crate) api_history: Vec<ApiMessage>,
     /// UI transcript; readable from the TUI thread while the worker streams LLM output.
     pub(crate) ui_history: Arc<Mutex<Vec<UiMessage>>>,
@@ -151,6 +154,7 @@ impl Agent {
             turn_started: None,
             workdir,
             shell_policy,
+            write_policy: Vec::new(),
             api_history,
             ui_history: Arc::new(Mutex::new(Vec::new())),
             token_stats: TokenStats::default(),
@@ -197,6 +201,7 @@ impl Agent {
         agent.set_weak_model(cfg.weak_model.clone());
         agent.thinking = cfg.thinking.clone();
         agent.set_format_command(cfg.format_command.clone());
+        agent.write_policy = cfg.write_policy.clone();
         if cfg.read_only {
             agent.set_read_only(true);
         }
@@ -430,6 +435,11 @@ impl Agent {
 
     pub fn set_heal(&mut self, heal: Option<HealSetting>) {
         self.heal = heal;
+    }
+
+    /// Replace the write/edit `[[policy]]` rules (tests; future `/reload`).
+    pub fn set_write_policy(&mut self, rules: Vec<crate::policy::PolicyRule>) {
+        self.write_policy = rules;
     }
 
     pub fn set_format_command(&mut self, cmd: Option<String>) {

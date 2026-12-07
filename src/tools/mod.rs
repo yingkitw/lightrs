@@ -12,6 +12,7 @@ pub(crate) mod injection;
 pub(crate) mod sandbox;
 mod json_repair;
 mod multi_edit;
+mod preview;
 pub(crate) mod redact;
 pub(crate) mod shell;
 mod shell_deny;
@@ -26,6 +27,8 @@ mod schemas;
 pub use backup::restore_from_backup;
 pub use background::BackgroundCleanup;
 pub(crate) use background::{command_for_approval, read_only_operation as background_read_only_operation};
+pub(crate) use preview::{WritePreview, preview_write_call};
+pub(crate) use glob_pattern::glob_matches;
 pub use shell::RunCommandArgs;
 pub use shell_policy::ShellPolicy;
 

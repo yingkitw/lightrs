@@ -113,6 +113,8 @@ pub struct AppConfig {
     pub api_key: String,
     pub workdir: PathBuf,
     pub shell_policy: ShellPolicy,
+    /// `[[policy]]` write/edit permission rules — global ++ project order.
+    pub write_policy: Vec<crate::policy::PolicyRule>,
     /// Post-edit check command from `[shell].test_command` (heal loop).
     pub test_command: Option<String>,
     /// Formatter run after each write/edit tool (`[shell].format_command`).
@@ -186,6 +188,7 @@ impl AppConfig {
             api_key: String::new(),
             workdir: PathBuf::from("."),
             shell_policy: ShellPolicy::default(),
+            write_policy: Vec::new(),
             test_command: None,
             format_command: None,
             read_only: false,
@@ -278,6 +281,7 @@ impl AppConfig {
             api_key,
             workdir,
             shell_policy,
+            write_policy: merge_policy(file.as_ref(), project.as_ref()),
             test_command,
             format_command,
             read_only: flags.read_only,
@@ -322,6 +326,7 @@ impl AppConfig {
         // `extra_read_dirs` edits) keep their startup value, same as `model`.
         policy.set_read_roots(self.shell_policy.read_roots().to_vec());
         self.shell_policy = policy;
+        self.write_policy = merge_policy(file.as_ref(), project.as_ref());
         self.test_command = test_command;
         self.format_command = format_command;
         self.heal_steps = heal_steps;
@@ -344,6 +349,18 @@ impl AppConfig {
             self.shell_policy.requires_all_commands_approved()
         ))
     }
+}
+
+/// Global rules evaluate before project rules — a trusted overlay may add
+/// allows for its own tree, but first-match-wins means it can never weaken
+/// a `deny` the user wrote in their global config.
+fn merge_policy(
+    global: Option<&file::FileConfig>,
+    project: Option<&file::FileConfig>,
+) -> Vec<crate::policy::PolicyRule> {
+    let mut out = global.map(|f| f.policy.clone()).unwrap_or_default();
+    out.extend(project.map(|f| f.policy.clone()).unwrap_or_default());
+    out
 }
 
 fn shell_policy_from_parts(allowlist: Vec<String>, require_approval: bool) -> ShellPolicy {

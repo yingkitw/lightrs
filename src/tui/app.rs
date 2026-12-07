@@ -41,8 +41,10 @@ pub enum WriteVerdict {
 /// Write/edit approval — separate from shell `CommandApproval` because the
 /// verdict is three-way (y/n/a) rather than boolean.
 pub struct WriteApproval {
-    /// Every write/edit target in the step — one prompt covers all.
-    pub commands: Vec<String>,
+    /// Every write/edit target in the step — one prompt covers all. Each
+    /// carries its pre-execution diff when computable so approval is
+    /// informed consent, not a blind yes.
+    pub previews: Vec<crate::tools::WritePreview>,
     pub reply: tokio::sync::oneshot::Sender<WriteVerdict>,
 }
 

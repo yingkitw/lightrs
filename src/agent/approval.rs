@@ -118,34 +118,57 @@ pub(crate) fn describe_write(name: &str, args: &str) -> Vec<String> {
 /// calls exist or no interactive channel is attached (headless pass-through);
 /// `Some(verdict)` applies to all write calls in the batch.
 pub(crate) async fn resolve_write_approvals(
+    workdir: &std::path::Path,
     calls: &[ToolCall],
     ui_tx: Option<&mpsc::UnboundedSender<AgentEvent>>,
 ) -> Result<Option<WriteVerdict>> {
-    let writes: Vec<String> = calls
+    let mut previews: Vec<crate::tools::WritePreview> = Vec::new();
+    for call in calls
         .iter()
         .filter(|c| WRITE_TOOLS.contains(&c.function.name.as_str()))
-        .flat_map(|c| describe_write(&c.function.name, &c.function.arguments))
-        .collect();
-    if writes.is_empty() {
+    {
+        let mut per_call =
+            crate::tools::preview_write_call(workdir, &call.function.name, &call.function.arguments);
+        if per_call.is_empty() {
+            // Unparseable args still gate — labels only, no diff.
+            per_call = describe_write(&call.function.name, &call.function.arguments)
+                .into_iter()
+                .map(|label| crate::tools::WritePreview { label, content: None })
+                .collect();
+        }
+        previews.extend(per_call);
+    }
+    if previews.is_empty() {
         return Ok(None);
     }
     let Some(tx) = ui_tx else {
         return Ok(None);
     };
     let (reply, rx) = tokio::sync::oneshot::channel();
-    tx.send(AgentEvent::WriteApproval(WriteApproval {
-        commands: writes,
-        reply,
-    }))
+    tx.send(AgentEvent::WriteApproval(WriteApproval { previews, reply }))
     .map_err(|_| anyhow::anyhow!("ui channel closed"))?;
     // Dropped channel fails closed, same as shell.
     Ok(Some(rx.await.unwrap_or(WriteVerdict::Denied)))
 }
 
-/// Per-tool gate applied inside `execute_one_tool_shared`. Non-write tools
-/// and ungated batches (`None`) pass; a denied batch refuses the write.
-pub(crate) fn write_gate_denied(name: &str, verdict: Option<WriteVerdict>) -> Option<String> {
-    if WRITE_TOOLS.contains(&name) && verdict == Some(WriteVerdict::Denied) {
+/// Per-tool gate applied inside `execute_one_tool_shared`. Resolution
+/// order: `[[policy]]` deny beats everything (no verdict can rescue it),
+/// then the interactive batch verdict. Non-write tools, policy-allowed
+/// calls, and ungated batches (`None`) pass.
+pub(crate) fn write_gate_denied(
+    name: &str,
+    gate: &crate::policy::WriteCallGate,
+    verdict: Option<WriteVerdict>,
+) -> Option<String> {
+    if !WRITE_TOOLS.contains(&name) {
+        return None;
+    }
+    if let crate::policy::WriteCallGate::PolicyDenied(path) = gate {
+        return Some(format!(
+            "error: write to `{path}` denied by [[policy]] in config — remove or narrow the rule to allow"
+        ));
+    }
+    if verdict == Some(WriteVerdict::Denied) {
         Some("error: user denied file write".into())
     } else {
         None
@@ -395,23 +418,31 @@ mod tests {
 
     #[test]
     fn write_gate_denies_only_write_tools_on_reject() {
-        assert!(write_gate_denied("write_file", Some(WriteVerdict::Denied)).is_some());
-        assert!(write_gate_denied("patch_file", Some(WriteVerdict::Denied)).is_some());
-        assert!(write_gate_denied("multi_edit", Some(WriteVerdict::Denied)).is_some());
-        assert!(write_gate_denied("read_file", Some(WriteVerdict::Denied)).is_none());
-        assert!(write_gate_denied("write_file", Some(WriteVerdict::Once)).is_none());
-        assert!(write_gate_denied("write_file", Some(WriteVerdict::Always)).is_none());
+        let interactive = crate::policy::WriteCallGate::Interactive;
+        assert!(write_gate_denied("write_file", &interactive, Some(WriteVerdict::Denied)).is_some());
+        assert!(write_gate_denied("patch_file", &interactive, Some(WriteVerdict::Denied)).is_some());
+        assert!(write_gate_denied("multi_edit", &interactive, Some(WriteVerdict::Denied)).is_some());
+        assert!(write_gate_denied("read_file", &interactive, Some(WriteVerdict::Denied)).is_none());
+        assert!(write_gate_denied("write_file", &interactive, Some(WriteVerdict::Once)).is_none());
+        assert!(write_gate_denied("write_file", &interactive, Some(WriteVerdict::Always)).is_none());
         // Headless pass-through: no verdict means no gate.
-        assert!(write_gate_denied("write_file", None).is_none());
+        assert!(write_gate_denied("write_file", &interactive, None).is_none());
+        // Policy deny beats even an approving batch verdict.
+        let denied = crate::policy::WriteCallGate::PolicyDenied(".env".into());
+        let msg = write_gate_denied("write_file", &denied, Some(WriteVerdict::Always)).unwrap();
+        assert!(msg.contains("denied by [[policy]]"), "{msg}");
+        assert!(msg.contains(".env"), "{msg}");
+        // Policy allow passes even without any verdict.
+        assert!(write_gate_denied("write_file", &crate::policy::WriteCallGate::PolicyAllowed, None).is_none());
     }
 
     #[tokio::test]
     async fn write_approvals_empty_without_write_calls_or_channel() {
         let read_only = [write_call("1", "read_file", r#"{"path":"a"}"#)];
-        assert!(resolve_write_approvals(&read_only, None).await.unwrap().is_none());
+        assert!(resolve_write_approvals(std::path::Path::new("."), &read_only, None).await.unwrap().is_none());
         let writes = [write_call("1", "write_file", r#"{"path":"a"}"#)];
         // Headless: no channel, no gate.
-        assert!(resolve_write_approvals(&writes, None).await.unwrap().is_none());
+        assert!(resolve_write_approvals(std::path::Path::new("."), &writes, None).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -424,13 +455,13 @@ mod tests {
         let approve = tokio::spawn(async move {
             match rx.recv().await {
                 Some(AgentEvent::WriteApproval(req)) => {
-                    assert_eq!(req.commands.len(), 2);
+                    assert_eq!(req.previews.len(), 2);
                     let _ = req.reply.send(WriteVerdict::Once);
                 }
                 _ => panic!("expected WriteApproval"),
             }
         });
-        let verdict = resolve_write_approvals(&calls, Some(&tx)).await.unwrap();
+        let verdict = resolve_write_approvals(std::path::Path::new("."), &calls, Some(&tx)).await.unwrap();
         approve.await.unwrap();
         assert_eq!(verdict, Some(WriteVerdict::Once));
     }
@@ -444,7 +475,7 @@ mod tests {
                 drop(req.reply); // bridge died mid-flight
             }
         });
-        let verdict = resolve_write_approvals(&calls, Some(&tx)).await.unwrap();
+        let verdict = resolve_write_approvals(std::path::Path::new("."), &calls, Some(&tx)).await.unwrap();
         dropper.await.unwrap();
         assert_eq!(verdict, Some(WriteVerdict::Denied));
     }

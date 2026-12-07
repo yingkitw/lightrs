@@ -40,6 +40,11 @@ pub(crate) struct FileConfig {
     /// `[trust] dirs` — workdirs whose `.lightrs/config.toml` may apply.
     /// Global file only (a project can't trust itself).
     pub trust: Option<FileTrust>,
+    /// `[[policy]]` — ordered write/edit permission rules. Merged
+    /// global-before-project so a trusted overlay can never weaken the
+    /// user's own `deny` (first-match makes ordering the enforcement).
+    #[serde(default)]
+    pub policy: Vec<crate::policy::PolicyRule>,
 }
 
 /// `[trust]` — canonical workdir paths allowed to supply a project overlay.
