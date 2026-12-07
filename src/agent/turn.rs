@@ -122,6 +122,12 @@ impl Agent {
             steer,
         )
         .await;
+        if ui_tx.is_none()
+            && let Err(error) = &out
+            && !crate::provider::is_interrupted(error)
+        {
+            crate::error_log::log_error("turn", &format!("{error:#}"));
+        }
         agent.lock().await.finish_read_only_turn();
         out
     }
@@ -575,6 +581,9 @@ async fn execute_one_tool_shared(
             .unwrap_or_else(|e| crate::tools::ToolOutcome::ok(format!("error: tool join: {e}")))
         }
     };
+    if tool_outcome_failed(name, &outcome.body) {
+        crate::error_log::log_error("tool", &format!("{name}: {}", outcome.body));
+    }
     audit_outcome(workdir, &ctx, bypass, &outcome.body);
     on(ObserveEvent::ToolEnd {
         body: &outcome.body,
@@ -606,6 +615,17 @@ async fn execute_one_tool_shared(
         agent.lock().await.hook_record(label, &cmd, &body);
     }
     Ok(())
+}
+
+fn tool_outcome_failed(name: &str, body: &str) -> bool {
+    body.starts_with("error:")
+        || (name == "run_command"
+            && body
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("exit="))
+                .and_then(|code| code.parse::<i32>().ok())
+                .is_some_and(|code| code != 0))
 }
 
 /// Write/edit tools whose success triggers the configured post-edit check.
@@ -683,6 +703,12 @@ impl Agent {
     /// plus model feedback on failure. Heal failures ask for a fix; fmt
     /// failures just report — the model decides whether to act.
     fn hook_record(&mut self, label: &str, command: &str, body: &str) {
+        if !body.starts_with("exit=0") {
+            crate::error_log::log_error(
+                "hook",
+                &format!("{label} failed for `{command}`: {}", crate::audit::result_head(body)),
+            );
+        }
         self.ui_history.lock().unwrap().push(UiMessage::tool_result(
             label,
             command.to_string(),

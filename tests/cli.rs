@@ -81,6 +81,9 @@ fn doctor_check_reports_without_key_error_first() {
     assert!(!out.status.success());
     // Model is validated before the API key is resolved.
     assert!(stderr(&out).contains("model"), "stderr: {}", stderr(&out));
+    let log_path = home.join(".config/lightrs/errors.log");
+    let log = std::fs::read_to_string(&log_path).expect("top-level error is persisted");
+    assert!(log.contains("\"component\":\"cli\""), "log: {log}");
 
     // With a key flag the check runs and reports provider/model.
     let out = run_isolated(
@@ -94,6 +97,7 @@ fn doctor_check_reports_without_key_error_first() {
     let text = stdout(&out);
     assert!(text.contains("lightrs doctor"), "out: {text}");
     assert!(text.contains("Kimi"), "out: {text}");
+    assert!(text.contains(&log_path.display().to_string()));
     let _ = std::fs::remove_dir_all(&home);
 }
 

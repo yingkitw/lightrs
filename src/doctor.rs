@@ -40,6 +40,10 @@ pub fn report(cfg: &AppConfig) -> Result<String> {
     ));
     out.push_str(&format!("  config dir: {}\n", lightrs_config_dir().display()));
     out.push_str(&format!(
+        "  error log: {}\n",
+        crate::error_log::path().display()
+    ));
+    out.push_str(&format!(
         "  ripgrep (`rg`): {}\n",
         if have_bin("rg") { "found" } else { "not on PATH (grep uses in-tree walk)" }
     ));

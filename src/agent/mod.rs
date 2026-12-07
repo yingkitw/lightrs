@@ -374,6 +374,8 @@ impl Agent {
     }
 
     pub fn push_error(&mut self, content: impl Into<String>) {
+        let content = content.into();
+        crate::error_log::log_error("tui", &content);
         self.ui_history
             .lock()
             .unwrap()
