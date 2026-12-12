@@ -322,10 +322,11 @@ async fn send_usage_update(
     let _ = send_update(
         connection,
         session_id,
-        schema::SessionUpdate::UsageUpdate(schema::UsageUpdate::new(
-            u64::from(guard.estimated_context_tokens),
-            u64::from(window),
-        )),
+        schema::SessionUpdate::UsageUpdate(
+            schema::UsageUpdate::new()
+                .used(u64::from(guard.estimated_context_tokens))
+                .size(u64::from(window)),
+        ),
     );
 }
 

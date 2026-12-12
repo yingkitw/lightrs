@@ -192,7 +192,7 @@ pub fn tool_schemas() -> Vec<serde_json::Value> {
             "type": "function",
             "function": {
                 "name": "spawn_agent",
-                "description": "Delegate a self-contained subtask to a child agent (own context, same tools). Returns its final reply. Cannot be approved for shell interactively — write-free subtasks work best.",
+                "description": "Delegate a self-contained subtask to a child agent (own context, same tools). Returns its final reply. When codebox is installed, writable children run in a git-worktree sandbox whose changes auto-merge into the current branch on success — mention that in your reply. Cannot be approved for shell interactively — write-free subtasks work best.",
                 "parameters": {
                     "type": "object",
                     "properties": {

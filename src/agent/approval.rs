@@ -284,8 +284,30 @@ pub(crate) async fn spawn_agent_outcome(
         Ok(_) => return ToolOutcome::ok("error: spawn_agent needs a non-empty prompt"),
         Err(e) => return ToolOutcome::ok(format!("error: {e:#}")),
     };
-    let mut child =
-        super::Agent::new_shared(client, std::sync::Arc::from(workdir), policy, depth + 1);
+    // Writable children run in a codebox worktree when available — the
+    // sandbox isolates their writes and auto-merges on a clean finish.
+    // Read-only children stay in the real workdir: they can't write anyway
+    // and a worktree would hide the parent's uncommitted changes.
+    let sandbox = if a.read_only || parent_read_only || !super::codebox::enabled() {
+        None
+    } else {
+        let (wd, p) = (workdir.to_path_buf(), a.prompt.clone());
+        Some(
+            tokio::task::spawn_blocking(move || super::codebox::create(&wd, &p))
+                .await
+                .unwrap_or_else(|e| Err(format!("sandbox task failed: {e}"))),
+        )
+    };
+    let child_workdir = match &sandbox {
+        Some(Ok(s)) => s.path.as_path(),
+        _ => workdir,
+    };
+    let mut child = super::Agent::new_shared(
+        client,
+        std::sync::Arc::from(child_workdir),
+        policy,
+        depth + 1,
+    );
     // Inherit the model-layer + hook settings so "same tools" is honest:
     // without fallback the child dies where the parent recovers; without
     // format/heal its writes skip the project's checks.
@@ -315,10 +337,60 @@ pub(crate) async fn spawn_agent_outcome(
         None,
         None,
     ));
-    match fut.await {
-        Ok(text) => ToolOutcome::ok(text),
-        Err(e) => ToolOutcome::ok(format!("error: sub-agent failed: {e:#}")),
+    let (body, clean) = match fut.await {
+        Ok(text) => (text, true),
+        Err(e) => (format!("error: sub-agent failed: {e:#}"), false),
+    };
+    let mut out = body;
+    if let Some(sb) = sandbox {
+        match sb {
+            // Only a clean finish auto-merges — a failed/cancelled child may
+            // have left partial work that shouldn't land in the checkout.
+            Ok(sb) if clean => {
+                let (wd, name) = (workdir.to_path_buf(), sb.name.clone());
+                let applied = tokio::task::spawn_blocking(move || {
+                    super::codebox::apply(&wd, &name)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("apply task failed: {e}")));
+                match applied {
+                    Ok(msg) => {
+                        out.push_str(&format!(
+                            "\n\n[codebox] sandbox '{}' merged and removed",
+                            sb.name
+                        ));
+                        let msg = msg.trim();
+                        if !msg.is_empty() {
+                            out.push_str(&format!("\n{msg}"));
+                        }
+                    }
+                    Err(e) => out.push_str(&format!(
+                        "\n\n[codebox] sandbox '{}' kept at {} — auto-apply failed: {e}\n\
+                         Review with `codebox diff {}` / `codebox apply {}` / `codebox discard {}`",
+                        sb.name,
+                        sb.path.display(),
+                        sb.name,
+                        sb.name,
+                        sb.name
+                    )),
+                }
+            }
+            Ok(sb) => out.push_str(&format!(
+                "\n\n[codebox] sandbox '{}' kept at {} — sub-agent did not finish cleanly; \
+                 review with `codebox diff {}` / `codebox apply {}` / `codebox discard {}`",
+                sb.name,
+                sb.path.display(),
+                sb.name,
+                sb.name,
+                sb.name
+            )),
+            Err(e) => out.push_str(&format!(
+                "\n\n[codebox] sandbox unavailable ({e}) — sub-agent ran in {}",
+                workdir.display()
+            )),
+        }
     }
+    ToolOutcome::ok(out)
 }
 
 #[cfg(test)]
@@ -528,9 +600,25 @@ mod tests {
         )
     }
 
+    /// Non-git temp dir — keeps `spawn_agent` tests on the codebox fallback
+    /// path (a real repo + installed codebox would create actual sandboxes).
+    fn tmp_workdir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "lightrs-agent-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[tokio::test]
     async fn spawn_agent_runs_child_and_returns_reply() {
         use crate::provider::MockModel;
+        let wd = tmp_workdir();
         let tool_call_msg = crate::chat::ApiMessage {
             role: crate::chat::ApiRole::Assistant,
             content: None,
@@ -557,7 +645,7 @@ mod tests {
         let agent = std::sync::Arc::new(tokio::sync::Mutex::new(
             crate::agent::Agent::new_shared(
                 mock.clone(),
-                std::sync::Arc::from(std::path::Path::new(".")),
+                std::sync::Arc::from(wd.as_path()),
                 ShellPolicy::default(),
                 0,
             ),
@@ -609,10 +697,11 @@ mod tests {
         // Fallback serves the child's rescued request — only reachable if the
         // child actually inherited it.
         let fallback = std::sync::Arc::new(MockModel::text("fb", "child answer"));
+        let wd = tmp_workdir();
         let parent = {
             let mut a = crate::agent::Agent::new_shared(
                 primary.clone(),
-                std::sync::Arc::from(std::path::Path::new(".")),
+                std::sync::Arc::from(wd.as_path()),
                 ShellPolicy::default(),
                 0,
             );

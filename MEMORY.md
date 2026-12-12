@@ -518,6 +518,7 @@ _(Empty — add dated entries when you confirm behavior against live or fixture 
 - **Sub-agent sharing, not copying**: `Agent::new_shared` clones the client `Arc` (stateless per request) + shell policy, records `depth`; child gets own history/ui buffers. Plan mode is *inherited* (`parent.read_only || args.read_only`) — a writable child would bypass the mode.
 - **Managers behind their own `Arc<Mutex>`**: `agent.mcp`/`agent.lsp` — `call_outcome` clones the Arc and drops the agent lock before the server RPC (same rule as approvals: never hold the agent lock across external IO).
 - **`.into()` into `impl Into<String>` params is ambiguous** (E0283): `ToolOutcome::ok("...".into())` fails to infer — pass the `&str` directly.
+- **codebox sandbox for `spawn_agent`** (`agent/codebox.rs`, 2026-12-15): writable children get `workdir = <repo>-sandboxes/sub-<slug>` via `codebox new` + `codebox path` (the machine-readable subcommand added for GUI/agent clients — never parse `codebox list`'s human output). Auto-`apply --delete` ONLY on a clean child turn — a failed/cancelled child may hold partial work that must not merge; apply/merge-conflict failure keeps the sandbox and the tool result carries `codebox diff/apply/discard` hints. Read-only children deliberately skip the sandbox: a worktree contains committed state only, so it would hide the parent's uncommitted changes. Tests that spawn children MUST use a non-git temp workdir — `"."` is a real repo and an installed `codebox` would create+merge actual sandboxes during `cargo test`. `spawn_blocking` wraps every codebox/git subprocess (executor discipline); binary lookup checks PATH then `~/.cargo/bin` (GUI-spawned processes lack cargo's PATH). Escape hatch: `LIGHTTRS_SUBAGENT_SANDBOX=0`.
 - **Fake protocol servers for e2e tests**: a `while read`-loop `sh` script emulates MCP (newline JSON); for LSP framing, `dd bs=1 count=$len` reads the exact body (POSIX `read` is byte-wise on pipes so buffered over-read isn't a problem; `head -c` WOULD over-read). Echo the request `id` back via `sed`.
 - **Deny-by-default for unknown side effects**: `mcp_call` is in `READ_ONLY_DENY` — an MCP tool might write; `lsp` is navigation-only and allowed; `spawn_agent` is allowed but forced read-only.
 - **MCP tool catalogs are on-demand, not inlined** (2026-12-04): `list_tools` caps output (12 KiB, 96-char desc) and omits schemas; `mcp_call` with `schema: true` returns one `inputSchema`. Config `enabled_tools` / `disabled_tools` filters after `tools/list`.
@@ -792,3 +793,14 @@ write policy, first match, global project overlay, deny before memory).
   test — the code, not the prose, is the part worth asserting.
 - `web_fetch` keeps the bare status: its body is untrusted remote content, so
   there is no known error shape to parse — asymmetric on purpose.
+
+## ACP crate churn (2026-12-15)
+
+- `cargo install --path .` re-resolves deps against crates.io — `Cargo.lock`
+  does NOT pin what gets installed, so a semver-compatible upstream release
+  can break the install while `cargo build`/`test` stay green on the locked
+  version. `agent-client-protocol-schema` 1.22→1.25 turned
+  `UsageUpdate::new(used, size)` into a builder (`new().used(..).size(..)`);
+  fixed in `acp/v2.rs` and lock bumped via `cargo update -p`. When install
+  fails but the tree builds, suspect a fresh resolve first — `cargo update -p
+  <crate>` reproduces it locally.

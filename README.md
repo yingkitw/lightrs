@@ -143,7 +143,7 @@ At runtime, lightrs **discovers skills** from that tree plus `~/.cursor/skills`,
 ## Design
 
 - One OpenAI-compatible HTTP client for all backends (optional streaming SSE)
-- Fixed tool set (17): fs read/write/patch/multi-edit, `grep`, `list_dir`, `glob_file_search`, `run_command`, `background_task`, `calculate`, `todo_write`, `web_fetch`, `web_search`, `ask_user`, `spawn_agent` (sub-agents), `mcp_call` + `lsp` (stdio servers, config-declared)
+- Fixed tool set (17): fs read/write/patch/multi-edit, `grep`, `list_dir`, `glob_file_search`, `run_command`, `background_task`, `calculate`, `todo_write`, `web_fetch`, `web_search`, `ask_user`, `spawn_agent` (sub-agents — writable children run in a `codebox` git-worktree sandbox that auto-merges on success when the `codebox` binary is installed; `LIGHTTRS_SUBAGENT_SANDBOX=0` opts out), `mcp_call` + `lsp` (stdio servers, config-declared)
 - Tokio agent worker + sync TUI thread; per-project session JSON under `~/.config/lightrs/sessions/` (user/agent/tool turns; ephemeral `[sys]` omitted)
 - Main crates: `ratatui`, `reqwest`, `pulldown-cmark`, `syntect`, `similar` (write diffs)
 
@@ -175,4 +175,4 @@ Compared 2026-11-16 against Claude Code, Codex CLI, OpenCode, and pi — ✅ shi
 
 **Gaps worth adopting** (ranked in TODO brainstorm): all adopted — `web_fetch`, plan mode, `/fork` + `/resume`, `[shell].format_command`, turn-end bell, `--output-schema`, `ask_user`.
 
-**Deliberate non-goals**: hooks, keyring, worktrees, semantic index, tree-sitter, plugins, vim mode, image input/OCR, PDF extraction, browser OAuth flows, realtime websocket steering, Watsonx-specific backend support, provider-cost tables, share links. (MCP/sub-agents/LSP/OS-sandbox graduated from this list — see the lean implementations above.)
+**Deliberate non-goals**: hooks, keyring, own worktree management (sub-agent isolation delegates to the sibling `codebox` tool when installed), semantic index, tree-sitter, plugins, vim mode, image input/OCR, PDF extraction, browser OAuth flows, realtime websocket steering, Watsonx-specific backend support, provider-cost tables, share links. (MCP/sub-agents/LSP/OS-sandbox graduated from this list — see the lean implementations above.)

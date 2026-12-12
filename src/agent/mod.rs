@@ -1,4 +1,5 @@
 mod approval;
+mod codebox;
 mod context;
 mod helpers;
 mod prompt;
